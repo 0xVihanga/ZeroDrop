@@ -1,0 +1,14 @@
+# Rust
+backend/target/
+
+# Next.js / Node
+frontend/node_modules/
+frontend/.next/
+frontend/playwright-report/
+frontend/test-results/
+frontend/tsconfig.tsbuildinfo
+frontend/.env.local
+
+# Local environment files
+.env
+backend/.env

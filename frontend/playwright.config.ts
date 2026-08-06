@@ -1,0 +1,33 @@
+import { defineConfig, devices } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "./e2e",
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
+  fullyParallel: false,
+  retries: 0,
+  reporter: "line",
+  use: {
+    baseURL: "http://127.0.0.1:3000",
+    trace: "retain-on-failure",
+  },
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+  ],
+  webServer: [
+    {
+      command: "cargo run",
+      cwd: "../backend",
+      url: "http://127.0.0.1:8080/health",
+      reuseExistingServer: true,
+      timeout: 120_000,
+    },
+    {
+      command: "npm.cmd run dev -- --hostname 127.0.0.1",
+      cwd: ".",
+      url: "http://127.0.0.1:3000",
+      reuseExistingServer: true,
+      timeout: 120_000,
+    },
+  ],
+});
