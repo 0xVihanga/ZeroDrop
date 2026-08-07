@@ -1,7 +1,8 @@
 export const MAX_IDENTIFIER_LENGTH = 128;
 
 export type OutgoingSignalingMessage =
-  | { type: "join"; payload: { roomId: string; peerId: string } }
+  | { type: "join"; payload: { roomId: string; peerId: string; expiresAt?: number; oneTime?: boolean } }
+  | { type: "completeSession" }
   | { type: "offer"; payload: { sdp: string } }
   | { type: "answer"; payload: { sdp: string } }
   | {

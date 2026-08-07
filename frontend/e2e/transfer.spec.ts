@@ -1,4 +1,14 @@
-import { expect, test, type Browser } from "@playwright/test";
+import { expect, test, type Browser, type ConsoleMessage } from "@playwright/test";
+
+function reportWebRtcDiagnostics(peer: string, message: ConsoleMessage): void {
+  if (
+    process.env.NEXT_PUBLIC_DEBUG_LOGGING === "true"
+    && message.type() === "debug"
+    && message.text().startsWith('{"event":"rtc.')
+  ) {
+    console.log(`[${peer}] ${message.text()}`);
+  }
+}
 
 async function transferFile(
   browser: Browser,
@@ -8,10 +18,12 @@ async function transferFile(
   const receiverContext = await browser.newContext({ acceptDownloads: true });
   const sender = await senderContext.newPage();
   const receiver = await receiverContext.newPage();
+  sender.on("console", (message) => reportWebRtcDiagnostics("sender", message));
+  receiver.on("console", (message) => reportWebRtcDiagnostics("receiver", message));
 
   await sender.goto("/");
   await sender.locator('input[type="file"]').setInputFiles(file);
-  const shareUrl = await sender.locator(".font-mono").textContent();
+  const shareUrl = await sender.getByLabel("Private share link", { exact: true }).textContent();
   expect(shareUrl).toContain("/download/");
   expect(shareUrl).toContain("#");
 
@@ -57,4 +69,46 @@ test("transfers a moderately sized binary file", async ({ browser }) => {
     mimeType: "application/octet-stream",
     buffer,
   });
+});
+
+test("transfers multiple files with independent downloads", async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext({ acceptDownloads: true });
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+  const expected = new Map([
+    ["first.txt", Buffer.from("first file")],
+    ["second.bin", Buffer.alloc(2 * 1024 * 1024, 7)],
+    ["third.txt", Buffer.from("third file")],
+  ]);
+  const received = new Map<string, Buffer>();
+  let resolveDownloads!: () => void;
+  const downloads = new Promise<void>((resolve) => { resolveDownloads = resolve; });
+  receiver.on("download", async (download) => {
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+    received.set(download.suggestedFilename(), Buffer.concat(chunks));
+    if (received.size === expected.size) resolveDownloads();
+  });
+
+  await sender.goto("/");
+  await sender.locator('input[type="file"]').setInputFiles(
+    [...expected].map(([name, buffer]) => ({ name, mimeType: name.endsWith(".bin") ? "application/octet-stream" : "text/plain", buffer })),
+  );
+  const shareUrl = (await sender.getByLabel("Private share link", { exact: true }).textContent())!;
+  await receiver.goto(shareUrl);
+  await expect(receiver.getByText("Waiting for sender")).toBeVisible();
+  await sender.getByRole("button", { name: "Encrypt & Share" }).click();
+  await sender.getByRole("button", { name: "Pause" }).click();
+  await expect(sender.getByText("Transfer paused")).toBeVisible();
+  await expect(receiver.getByText("Transfer paused")).toBeVisible();
+  await sender.getByRole("button", { name: "Resume" }).click();
+  await downloads;
+
+  expect(received).toEqual(expected);
+  await expect(sender.getByText("Verified and Completed")).toBeVisible();
+  await expect(receiver.getByText("Verified and Completed")).toBeVisible();
+  await senderContext.close();
+  await receiverContext.close();
 });

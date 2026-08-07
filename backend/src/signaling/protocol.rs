@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 /// ```json
 /// // Client -> Server
 /// { "type": "createRoom", "payload": { "roomId": null } }
-/// { "type": "join",       "payload": { "roomId": "abc", "peerId": "xyz" } }
+/// { "type": "join",       "payload": { "roomId": "abc", "peerId": "xyz", "expiresAt": 1700000000000, "oneTime": true } }
+/// { "type": "completeSession" }
 /// { "type": "offer",      "payload": { "sdp": "v=0\r\n..." } }
 /// { "type": "answer",     "payload": { "sdp": "v=0\r\n..." } }
 /// { "type": "candidate",  "payload": { "candidate": "candidate:402...", "sdpMid": "0", "sdpMLineIndex": 0 } }
@@ -32,6 +33,8 @@ pub enum SignalMessage {
     RoomCreated(RoomCreatedPayload),
     /// Client joins an existing room (`join`).
     Join(JoinPayload),
+    /// A peer marks an opted-in one-time room consumed after verification.
+    CompleteSession,
     /// SDP offer forwarded from the sender to the receiver (`offer`).
     Offer(SessionDescriptionPayload),
     /// SDP answer forwarded from the receiver to the sender (`answer`).
@@ -67,6 +70,14 @@ pub struct RoomCreatedPayload {
 pub struct JoinPayload {
     pub room_id: String,
     pub peer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub one_time: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,11 +123,27 @@ mod tests {
         let message = SignalMessage::Join(JoinPayload {
             room_id: "room".into(),
             peer_id: "peer".into(),
+            expires_at: None,
+            one_time: false,
         });
         assert_eq!(
             serde_json::to_string(&message).unwrap(),
             r#"{"type":"join","payload":{"roomId":"room","peerId":"peer"}}"#
         );
+    }
+
+    #[test]
+    fn join_accepts_optional_room_policy() {
+        let json = r#"{"type":"join","payload":{"roomId":"room","peerId":"peer","expiresAt":1700000000000,"oneTime":true}}"#;
+        let decoded: SignalMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            decoded,
+            SignalMessage::Join(JoinPayload {
+                expires_at: Some(1_700_000_000_000),
+                one_time: true,
+                ..
+            })
+        ));
     }
 
     #[test]

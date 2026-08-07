@@ -14,8 +14,9 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::Config,
+    metrics::Metrics,
     signaling::protocol::{CreateRoomPayload, ErrorPayload, PeerPayload, SignalMessage},
-    state::{AppState, Membership, StateError},
+    state::{AppState, Membership, RoomPolicy, StateError},
 };
 
 const MAX_IDENTIFIER_LENGTH: usize = 128;
@@ -25,6 +26,7 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 128;
 pub struct ServerState {
     pub rooms: AppState,
     pub config: Arc<Config>,
+    pub metrics: Metrics,
 }
 
 pub async fn ws_handler(
@@ -43,6 +45,7 @@ pub async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, state: ServerState) {
+    state.metrics.connection_opened();
     let (mut socket_sender, mut socket_receiver) = socket.split();
     let (outbound_sender, mut outbound_receiver) =
         mpsc::channel::<Message>(OUTBOUND_QUEUE_CAPACITY);
@@ -60,6 +63,7 @@ async fn handle_socket(socket: WebSocket, state: ServerState) {
                 let Some(incoming) = incoming else { break };
                 match incoming {
                     Ok(message) => {
+                        state.metrics.message_received();
                         last_activity = Instant::now();
                         if rate_window.elapsed() >= Duration::from_secs(1) {
                             rate_window = Instant::now();
@@ -67,6 +71,7 @@ async fn handle_socket(socket: WebSocket, state: ServerState) {
                         }
                         messages_in_window = messages_in_window.saturating_add(1);
                         if messages_in_window > state.config.max_messages_per_second {
+                            state.metrics.rate_limited();
                             send_error(&outbound_sender, "signaling rate limit exceeded");
                             break;
                         }
@@ -121,6 +126,7 @@ async fn handle_socket(socket: WebSocket, state: ServerState) {
         }
     }
     cleanup_membership(&state.rooms, membership);
+    state.metrics.connection_closed();
 }
 
 fn cleanup_membership(state: &AppState, membership: Option<Membership>) {
@@ -172,7 +178,14 @@ fn handle_text(
                 membership,
                 join.room_id,
                 join.peer_id,
+                RoomPolicy {
+                    expires_at: join.expires_at,
+                    one_time: join.one_time,
+                },
             );
+        }
+        SignalMessage::CompleteSession => {
+            complete_session(state, outbound_sender, membership.as_ref())
         }
         SignalMessage::CreateRoom(CreateRoomPayload { room_id }) => {
             create_room(outbound_sender, room_id);
@@ -197,6 +210,7 @@ fn join_room(
     membership: &mut Option<Membership>,
     room_id: String,
     peer_id: String,
+    policy: RoomPolicy,
 ) {
     let room_id = match normalize_identifier(&room_id) {
         Ok(value) => value,
@@ -219,7 +233,7 @@ fn join_room(
         return;
     }
     let previous_membership = membership.clone();
-    match state.join(room_id, peer_id, outbound_sender.clone()) {
+    match state.join(room_id, peer_id, outbound_sender.clone(), policy) {
         Ok(join) => {
             info!(
                 room_id = %join.membership.room_id,
@@ -254,7 +268,33 @@ fn join_room(
             *membership = Some(join.membership);
         }
         Err(StateError::RoomFull) => send_error(outbound_sender, "room already has two peers"),
+        Err(StateError::RoomExpired) => send_error(outbound_sender, "room has expired"),
+        Err(StateError::RoomConsumed) => {
+            send_error(outbound_sender, "one-time room has already been used")
+        }
+        Err(StateError::RoomPolicyMismatch) => {
+            send_error(outbound_sender, "room session policy does not match")
+        }
         Err(_) => send_error(outbound_sender, "unable to join room"),
+    }
+}
+
+fn complete_session(
+    state: &AppState,
+    outbound_sender: &mpsc::Sender<Message>,
+    membership: Option<&Membership>,
+) {
+    let Some(membership) = membership else {
+        send_error(outbound_sender, "join a room before completing a session");
+        return;
+    };
+    if let Err(error) = state.complete_session(membership) {
+        let message = match error {
+            StateError::RoomExpired => "room has expired",
+            StateError::RoomConsumed => "one-time room has already been used",
+            _ => "unable to complete room session",
+        };
+        send_error(outbound_sender, message);
     }
 }
 
@@ -301,6 +341,9 @@ fn route_signal(
             StateError::NotJoined => "your room membership is no longer active",
             StateError::DeliveryFailed => "the other peer disconnected",
             StateError::RoomFull => "unable to route message",
+            StateError::RoomExpired => "room has expired",
+            StateError::RoomConsumed => "one-time room has already been used",
+            StateError::RoomPolicyMismatch => "room session policy does not match",
         };
         send_error(outbound_sender, reason);
     }
@@ -386,6 +429,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn room_creation_returns_a_valid_identifier() {
+        let state = AppState::new();
+        let (tx, mut rx) = channel();
+        let mut membership = None;
+        handle_text(
+            &state,
+            &tx,
+            &mut membership,
+            r#"{"type":"createRoom","payload":{"roomId":null}}"#,
+        );
+        let Some(Message::Text(text)) = rx.recv().await else {
+            panic!("expected a roomCreated response");
+        };
+        let message: SignalMessage = serde_json::from_str(&text).unwrap();
+        let SignalMessage::RoomCreated(created) = message else {
+            panic!("expected roomCreated");
+        };
+        assert!(normalize_identifier(&created.room_id).is_ok());
+    }
+
+    #[tokio::test]
     async fn malformed_and_empty_join_messages_return_errors() {
         let state = AppState::new();
         let (tx, mut rx) = channel();
@@ -410,9 +474,21 @@ mod tests {
         let state = AppState::new();
         let (first_tx, mut first_rx) = channel();
         let (second_tx, _second_rx) = channel();
-        let first = state.join("room".into(), "first".into(), first_tx).unwrap();
+        let first = state
+            .join(
+                "room".into(),
+                "first".into(),
+                first_tx,
+                RoomPolicy::default(),
+            )
+            .unwrap();
         let second = state
-            .join("room".into(), "second".into(), second_tx)
+            .join(
+                "room".into(),
+                "second".into(),
+                second_tx,
+                RoomPolicy::default(),
+            )
             .unwrap();
         cleanup_membership(&state, Some(second.membership));
         assert!(

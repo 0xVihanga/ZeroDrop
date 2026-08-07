@@ -1,10 +1,13 @@
 import { decryptChunk, encryptChunk } from "../crypto/cryptoService";
+import type { CompressionAlgorithm } from "./compression";
 
-export const TRANSFER_PROTOCOL_VERSION = 1;
+export const TRANSFER_PROTOCOL_VERSION = 2;
 export const DEFAULT_CHUNK_SIZE = 64 * 1024;
-export const MAX_CHUNK_SIZE = 256 * 1024;
+export const MAX_CHUNK_SIZE = 1024 * 1024;
+export const MAX_COMPRESSED_CHUNK_BYTES = MAX_CHUNK_SIZE + 64 * 1024;
+export const MAX_ENCRYPTED_CHUNK_FRAME_BYTES = MAX_COMPRESSED_CHUNK_BYTES + 30 + 12 + 16;
 
-const MAGIC = new Uint8Array([0x5a, 0x44, 0x30, 0x31]);
+const MAGIC = new Uint8Array([0x5a, 0x44, 0x30, 0x32]);
 const FRAME_TYPE_CHUNK = 1;
 const TRANSFER_ID_BYTES = 16;
 const HEADER_BYTES = 30;
@@ -12,23 +15,43 @@ const IV_BYTES = 12;
 
 export interface TransferMetadata {
   type: "metadata";
-  protocolVersion: 1;
+  protocolVersion: 2;
   transferId: string;
+  fileIndex: number;
+  fileCount: number;
+  entryKind: "file" | "directory";
+  relativePath: string;
+  folderTransfer: boolean;
   fileName: string;
   mimeType: string;
   totalSize: number;
   chunkSize: number;
   totalChunks: number;
-  encryption: { mode: "AES-256-GCM" };
-  integrity: { algorithm: "SHA-256"; digest: string };
+  batchTotalSize: number;
+  encryptionAlgorithm: "AES-256-GCM";
+  integrityAlgorithm: "SHA-256";
+  integrityDigest: string;
+  compression: CompressionAlgorithm;
 }
 
 export type TransferControlMessage =
   | TransferMetadata
-  | { type: "acknowledgement"; transferId: string; highestSequence: number; receivedBytes: number }
+  | { type: "entryDisposition"; transferId: string; action: "transfer" | "skip" }
+  | {
+    type: "acknowledgement";
+    transferId: string;
+    highestSequence: number;
+    receivedBytes: number;
+    receivedSequences?: number[];
+    missingSequences?: number[];
+  }
   | { type: "complete"; transferId: string; totalChunks: number; totalSize: number }
-  | { type: "integrityResult"; transferId: string; ok: boolean }
+  | { type: "verified"; transferId: string; ok: boolean }
+  | { type: "pause"; transferId: string }
+  | { type: "resume"; transferId: string }
   | { type: "cancel"; transferId: string; reason?: string }
+  | { type: "keyChallenge"; challengeId: string; iv: string; ciphertext: string }
+  | { type: "keyConfirmation"; challengeId: string; iv: string; ciphertext: string }
   | { type: "error"; transferId?: string; code: string; message: string };
 
 function uuidToBytes(uuid: string): Uint8Array {
@@ -62,9 +85,10 @@ export async function encodeChunkFrame(
   sequence: number,
   plaintext: ArrayBuffer,
   key: CryptoKey,
+  iv?: Uint8Array,
 ): Promise<ArrayBuffer> {
   const header = createHeader(transferId, sequence, plaintext.byteLength);
-  const encrypted = await encryptChunk(plaintext, key, header);
+  const encrypted = await encryptChunk(plaintext, key, header, iv);
   const frame = new Uint8Array(HEADER_BYTES + IV_BYTES + encrypted.ciphertext.byteLength);
   frame.set(header, 0);
   frame.set(encrypted.iv, HEADER_BYTES);
@@ -108,6 +132,41 @@ function nonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function acknowledgementSequence(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= -1;
+}
+
+function validSequenceList(value: unknown): value is number[] {
+  return Array.isArray(value)
+    && value.length <= 64
+    && value.every(nonNegativeInteger)
+    && new Set(value).size === value.length;
+}
+
+function validFileName(value: unknown): value is string {
+  return typeof value === "string"
+    && value.length > 0
+    && value.length <= 255
+    && value !== "."
+    && value !== ".."
+    && !/[\\/\u0000-\u001f\u007f]/.test(value);
+}
+
+export function validRelativePath(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096 || value.includes("\\")) {
+    return false;
+  }
+  const segments = value.split("/");
+  return segments.length <= 128 && segments.every((segment) => validFileName(segment));
+}
+
+function validMimeType(value: unknown): value is string {
+  return typeof value === "string"
+    && value.length > 0
+    && value.length <= 255
+    && /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=[A-Za-z0-9!#$&^_.+:-]+)*$/.test(value);
+}
+
 export function parseControlMessage(data: string): TransferControlMessage {
   let value: unknown;
   try {
@@ -122,26 +181,57 @@ export function parseControlMessage(data: string): TransferControlMessage {
     }
   } else if (value.type === "cancel") {
     if (validTransferId(value.transferId) && (value.reason === undefined || typeof value.reason === "string")) return value as unknown as TransferControlMessage;
-  } else if (value.type === "integrityResult") {
+  } else if (value.type === "verified") {
     if (validTransferId(value.transferId) && typeof value.ok === "boolean") return value as unknown as TransferControlMessage;
+  } else if (value.type === "entryDisposition") {
+    if (
+      validTransferId(value.transferId)
+      && (value.action === "transfer" || value.action === "skip")
+    ) return value as unknown as TransferControlMessage;
+  } else if (value.type === "keyChallenge" || value.type === "keyConfirmation") {
+    if (
+      validTransferId(value.challengeId)
+      && typeof value.iv === "string" && /^[A-Za-z0-9_-]{16}$/.test(value.iv)
+      && typeof value.ciphertext === "string" && /^[A-Za-z0-9_-]{64}$/.test(value.ciphertext)
+    ) return value as unknown as TransferControlMessage;
+  } else if (value.type === "pause" || value.type === "resume") {
+    if (validTransferId(value.transferId)) return value as unknown as TransferControlMessage;
   } else if (value.type === "acknowledgement") {
-    if (validTransferId(value.transferId) && nonNegativeInteger(value.highestSequence) && nonNegativeInteger(value.receivedBytes)) return value as unknown as TransferControlMessage;
+    if (
+      validTransferId(value.transferId)
+      && acknowledgementSequence(value.highestSequence)
+      && nonNegativeInteger(value.receivedBytes)
+      && (value.receivedSequences === undefined || validSequenceList(value.receivedSequences))
+      && (value.missingSequences === undefined || validSequenceList(value.missingSequences))
+    ) return value as unknown as TransferControlMessage;
   } else if (value.type === "complete") {
     if (validTransferId(value.transferId) && nonNegativeInteger(value.totalChunks) && nonNegativeInteger(value.totalSize)) return value as unknown as TransferControlMessage;
   } else if (value.type === "metadata") {
-    const encryption = value.encryption;
-    const integrity = value.integrity;
+    const entryKind = value.entryKind ?? "file";
+    const relativePath = value.relativePath ?? value.fileName;
+    const folderTransfer = value.folderTransfer ?? false;
+    const compression = value.compression ?? "none";
     if (
       value.protocolVersion === TRANSFER_PROTOCOL_VERSION &&
       validTransferId(value.transferId) &&
-      typeof value.fileName === "string" && value.fileName.length > 0 && value.fileName.length <= 255 &&
-      typeof value.mimeType === "string" &&
+      nonNegativeInteger(value.fileIndex) &&
+      nonNegativeInteger(value.fileCount) && value.fileCount > 0 && value.fileIndex < value.fileCount &&
+      (entryKind === "file" || entryKind === "directory") &&
+      validRelativePath(relativePath) &&
+      relativePath.split("/").at(-1) === value.fileName &&
+      typeof folderTransfer === "boolean" &&
+      (compression === "none" || compression === "gzip" || compression === "brotli") &&
+      (folderTransfer || (entryKind === "file" && relativePath === value.fileName)) &&
+      validFileName(value.fileName) &&
+      validMimeType(value.mimeType) &&
       nonNegativeInteger(value.totalSize) &&
       nonNegativeInteger(value.chunkSize) && value.chunkSize > 0 && value.chunkSize <= MAX_CHUNK_SIZE &&
       nonNegativeInteger(value.totalChunks) &&
-      isObject(encryption) && encryption.mode === "AES-256-GCM" &&
-      isObject(integrity) && integrity.algorithm === "SHA-256" && typeof integrity.digest === "string"
-    ) return value as unknown as TransferMetadata;
+      nonNegativeInteger(value.batchTotalSize) && value.batchTotalSize >= value.totalSize &&
+      value.encryptionAlgorithm === "AES-256-GCM" &&
+      value.integrityAlgorithm === "SHA-256" &&
+      typeof value.integrityDigest === "string" && /^[A-Za-z0-9_-]{43}$/.test(value.integrityDigest)
+    ) return { ...value, entryKind, relativePath, folderTransfer, compression } as unknown as TransferMetadata;
   }
   throw new Error(`Invalid ${value.type} transfer control message.`);
 }

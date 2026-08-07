@@ -45,7 +45,7 @@ export class SignalingClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private desiredOpen = false;
   private url = DEFAULT_SIGNALING_URL;
-  private identity: { roomId: string; peerId: string } | null = null;
+  private identity: { roomId: string; peerId: string; expiresAt?: number; oneTime?: boolean } | null = null;
 
   constructor(options: SignalingClientOptions = {}) {
     this.connectionTimeoutMs = options.connectionTimeoutMs ?? 10_000;
@@ -95,12 +95,22 @@ export class SignalingClient {
     return this.connectionTask;
   }
 
-  join(roomId: string, peerId: string): void {
+  join(roomId: string, peerId: string, policy: { expiresAt?: number; oneTime?: boolean } = {}): void {
+    if (policy.expiresAt !== undefined && (!Number.isSafeInteger(policy.expiresAt) || policy.expiresAt <= 0)) {
+      throw new Error("Session expiration must be a positive epoch timestamp.");
+    }
     this.identity = {
       roomId: normalizeIdentifier(roomId, "Room ID"),
       peerId: normalizeIdentifier(peerId, "Peer ID"),
+      ...(policy.expiresAt === undefined ? {} : { expiresAt: policy.expiresAt }),
+      ...(policy.oneTime ? { oneTime: true } : {}),
     };
     this.sendJoinIfNeeded();
+  }
+
+  completeSession(): void {
+    this.send({ type: "completeSession" });
+    developmentLog("signaling.session.completed", this.safeIdentity());
   }
 
   sendOffer(sdp: string): void {

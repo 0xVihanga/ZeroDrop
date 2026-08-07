@@ -6,6 +6,8 @@ export type TransferState =
   | "waitingForPeer"
   | "connecting"
   | "transferring"
+  | "paused"
+  | "reconnecting"
   | "verifying"
   | "completed"
   | "cancelled"
@@ -16,8 +18,10 @@ const TRANSITIONS: Record<TransferState, ReadonlySet<TransferState>> = {
   preparing: new Set<TransferState>(["waitingForPeer", "connecting", "transferring", "cancelled", "failed"]),
   waitingForPeer: new Set<TransferState>(["preparing", "connecting", "cancelled", "failed"]),
   connecting: new Set<TransferState>(["preparing", "transferring", "cancelled", "failed"]),
-  transferring: new Set<TransferState>(["verifying", "cancelled", "failed"]),
-  verifying: new Set<TransferState>(["completed", "cancelled", "failed"]),
+  transferring: new Set<TransferState>(["paused", "reconnecting", "verifying", "cancelled", "failed"]),
+  paused: new Set<TransferState>(["transferring", "reconnecting", "cancelled", "failed"]),
+  reconnecting: new Set<TransferState>(["transferring", "paused", "verifying", "cancelled", "failed"]),
+  verifying: new Set<TransferState>(["preparing", "transferring", "reconnecting", "completed", "cancelled", "failed"]),
   completed: new Set<TransferState>(),
   cancelled: new Set<TransferState>(),
   failed: new Set<TransferState>(),

@@ -6,6 +6,7 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 mod config;
+mod metrics;
 mod middleware;
 mod routes;
 mod signaling;
@@ -13,7 +14,7 @@ mod state;
 
 use config::Config;
 use middleware::security_headers::security_headers;
-use routes::health::health;
+use routes::{health::health, metrics::metrics as metrics_route};
 use signaling::handler::{ws_handler, ServerState};
 use state::AppState;
 
@@ -26,13 +27,18 @@ async fn main() {
         )
         .init();
 
-    let config = Arc::new(Config::from_env());
+    let config = Arc::new(
+        Config::from_env()
+            .unwrap_or_else(|error| panic!("invalid ZeroDrop configuration: {error}")),
+    );
     let server_state = ServerState {
         rooms: AppState::new(),
         config: config.clone(),
+        metrics: metrics::Metrics::default(),
     };
     let app = Router::new()
         .route("/health", get(health))
+        .route("/metrics", get(metrics_route))
         .route("/ws", get(ws_handler))
         .with_state(server_state)
         .layer(from_fn(security_headers))

@@ -10,7 +10,10 @@ export type TransferErrorCode =
   | "DECRYPTION_FAILED"
   | "INTEGRITY_FAILED"
   | "TRANSFER_CANCELLED"
-  | "TRANSFER_TIMEOUT";
+  | "TRANSFER_TIMEOUT"
+  | "SESSION_EXPIRED"
+  | "SESSION_ALREADY_USED"
+  | "PIN_VALIDATION_FAILED";
 
 export class SessionError extends Error {
   readonly code: TransferErrorCode;

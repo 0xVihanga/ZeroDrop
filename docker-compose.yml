@@ -1,0 +1,106 @@
+services:
+  signaling:
+    build:
+      context: ./backend
+    environment:
+      PORT: "8080"
+      ALLOWED_ORIGINS: ${PUBLIC_ORIGINS:-http://localhost,http://localhost:3000}
+      RUST_LOG: ${RUST_LOG:-backend=info,tower_http=info}
+      WS_IDLE_TIMEOUT_SECONDS: ${WS_IDLE_TIMEOUT_SECONDS:-45}
+      WS_MAX_MESSAGE_BYTES: ${WS_MAX_MESSAGE_BYTES:-65536}
+      WS_MAX_MESSAGES_PER_SECOND: ${WS_MAX_MESSAGES_PER_SECOND:-120}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_SIGNALING_URL: ${NEXT_PUBLIC_SIGNALING_URL:-ws://localhost/ws}
+        NEXT_PUBLIC_STUN_URLS: ${NEXT_PUBLIC_STUN_URLS:-stun:stun.l.google.com:19302}
+        NEXT_PUBLIC_TURN_URLS: ${NEXT_PUBLIC_TURN_URLS:-turn:localhost:3478?transport=udp,turn:localhost:3478?transport=tcp}
+        NEXT_PUBLIC_TURN_USERNAME: ${TURN_USERNAME:-zerodrop}
+        NEXT_PUBLIC_TURN_CREDENTIAL: ${TURN_CREDENTIAL:-development-only-change-me}
+        NEXT_PUBLIC_RTC_CONNECTION_TIMEOUT_MS: ${NEXT_PUBLIC_RTC_CONNECTION_TIMEOUT_MS:-60000}
+        NEXT_PUBLIC_DATA_CHANNEL_HIGH_WATER_BYTES: ${NEXT_PUBLIC_DATA_CHANNEL_HIGH_WATER_BYTES:-1048576}
+        NEXT_PUBLIC_DATA_CHANNEL_LOW_WATER_BYTES: ${NEXT_PUBLIC_DATA_CHANNEL_LOW_WATER_BYTES:-524288}
+        NEXT_PUBLIC_CHUNK_ACK_TIMEOUT_MS: ${NEXT_PUBLIC_CHUNK_ACK_TIMEOUT_MS:-5000}
+        NEXT_PUBLIC_MAX_CHUNK_RETRIES: ${NEXT_PUBLIC_MAX_CHUNK_RETRIES:-3}
+        NEXT_PUBLIC_MAX_FILES: ${NEXT_PUBLIC_MAX_FILES:-20}
+        NEXT_PUBLIC_MAX_FILE_BYTES: ${NEXT_PUBLIC_MAX_FILE_BYTES:-68719476736}
+        NEXT_PUBLIC_MAX_TOTAL_TRANSFER_BYTES: ${NEXT_PUBLIC_MAX_TOTAL_TRANSFER_BYTES:-137438953472}
+        NEXT_PUBLIC_MAX_FOLDER_ENTRIES: ${NEXT_PUBLIC_MAX_FOLDER_ENTRIES:-10000}
+        NEXT_PUBLIC_STREAMING_THRESHOLD_BYTES: ${NEXT_PUBLIC_STREAMING_THRESHOLD_BYTES:-268435456}
+    depends_on:
+      signaling:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  proxy:
+    image: nginx:1.29.8-alpine
+    depends_on:
+      frontend:
+        condition: service_healthy
+      signaling:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  turn:
+    image: coturn/coturn:4.15.0-r0-alpine
+    command:
+      - -n
+      - --log-file=stdout
+      - --fingerprint
+      - --lt-cred-mech
+      - --no-cli
+      - --realm=${TURN_REALM:-localhost}
+      - --user=${TURN_USERNAME:-zerodrop}:${TURN_CREDENTIAL:-development-only-change-me}
+      - --external-ip=${TURN_EXTERNAL_IP:-127.0.0.1}
+      - --min-port=49160
+      - --max-port=49200
+    ports:
+      - "3478:3478"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.11.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    depends_on:
+      signaling:
+        condition: service_healthy
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:

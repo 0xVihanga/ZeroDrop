@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SignalingClient } from "./SignalingClient";
 
@@ -17,7 +17,13 @@ class MockSocket {
     this.readyState = 1;
     this.onopen?.call(this as unknown as WebSocket, new Event("open"));
   }
+  fail(code = 1006) {
+    this.readyState = 3;
+    this.onclose?.call(this as unknown as WebSocket, { code } as CloseEvent);
+  }
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("SignalingClient ownership", () => {
   it("deduplicates active connection and join attempts", async () => {
@@ -51,5 +57,34 @@ describe("SignalingClient ownership", () => {
     staleError?.call(socket as unknown as WebSocket, new Event("error"));
     expect(errors).toEqual([]);
     expect(socket.closeCode).toBe(1000);
+  });
+
+  it("reconnects after an abnormal close and rejoins once with the same room policy", async () => {
+    vi.useFakeTimers();
+    const sockets: MockSocket[] = [];
+    const client = new SignalingClient({
+      reconnectBaseDelayMs: 25,
+      webSocketFactory: () => {
+        const socket = new MockSocket();
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    });
+    const connecting = client.connect("ws://test/ws");
+    sockets[0].open();
+    await connecting;
+    client.join("room", "peer", { expiresAt: 4_000_000_000_000, oneTime: true });
+
+    sockets[0].fail();
+    await vi.advanceTimersByTimeAsync(25);
+    expect(sockets).toHaveLength(2);
+    sockets[1].open();
+    await vi.runAllTimersAsync();
+
+    expect(sockets[1].sent.map((message) => JSON.parse(message))).toEqual([{
+      type: "join",
+      payload: { roomId: "room", peerId: "peer", expiresAt: 4_000_000_000_000, oneTime: true },
+    }]);
+    expect(client.getState()).toBe("joined");
   });
 });

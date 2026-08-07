@@ -6,6 +6,7 @@ frontend/node_modules/
 frontend/.next/
 frontend/playwright-report/
 frontend/test-results/
+frontend/debug.log
 frontend/tsconfig.tsbuildinfo
 frontend/.env.local
 

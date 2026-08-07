@@ -1,0 +1,8 @@
+# Append these options to the Compose Coturn command after mounting the files.
+# The certificate must contain the public TURN hostname.
+tls-listening-port=5349
+cert=/run/secrets/zerodrop_turn_certificate
+pkey=/run/secrets/zerodrop_turn_private_key
+no-tlsv1
+no-tlsv1_1
+

@@ -1,6 +1,8 @@
 interface TransferProgressProps {
   progress: number;
   speed: number;
+  currentSpeed: number;
+  smoothedSpeed: number;
   elapsedSeconds: number;
   estimatedRemainingSeconds: number | null;
   failed?: boolean;
@@ -24,6 +26,8 @@ function formatTime(seconds: number | null): string {
 export default function TransferProgress({
   progress,
   speed,
+  currentSpeed,
+  smoothedSpeed,
   elapsedSeconds,
   estimatedRemainingSeconds,
   failed = false,
@@ -32,20 +36,15 @@ export default function TransferProgress({
   const percentage = Math.max(0, Math.min(100, Math.round(progress)));
   return (
     <div>
-      <div
-        className="mt-5 h-3 overflow-hidden rounded-full bg-slate-100"
-        role="progressbar"
-        aria-valuenow={percentage}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <div
-          className={`h-full rounded-full transition-all duration-300 ${failed ? "bg-rose-500" : completed ? "bg-emerald-500" : "bg-indigo-600"}`}
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
-      <div className="mt-4 grid grid-cols-3 gap-3 text-xs text-slate-500 sm:text-sm">
-        <span><strong className="block text-slate-700">{formatRate(speed)}</strong>Speed</span>
+      <progress
+        className={`transfer-progress mt-5 h-3 w-full overflow-hidden rounded-full ${failed ? "transfer-progress-failed" : completed ? "transfer-progress-completed" : ""}`}
+        value={percentage}
+        max={100}
+        aria-label="Transfer progress"
+      />
+      <div className="mt-4 grid grid-cols-2 gap-3 text-xs text-slate-500 sm:grid-cols-4 sm:text-sm">
+        <span><strong className="block text-slate-700">{formatRate(currentSpeed)}</strong>Current</span>
+        <span className="text-right sm:text-center"><strong className="block text-slate-700">{formatRate(smoothedSpeed || speed)}</strong>Smoothed</span>
         <span className="text-center"><strong className="block text-slate-700">{formatTime(elapsedSeconds)}</strong>Elapsed</span>
         <span className="text-right"><strong className="block text-slate-700">{completed ? "0s" : formatTime(estimatedRemainingSeconds)}</strong>Remaining</span>
       </div>

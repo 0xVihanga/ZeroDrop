@@ -17,7 +17,45 @@
   }
 
   button,
-  input {
+  input,
+  select {
     font: inherit;
+  }
+
+  .transfer-progress {
+    appearance: none;
+    border: 0;
+    background: #f1f5f9;
+  }
+
+  .transfer-progress::-webkit-progress-bar {
+    border-radius: 9999px;
+    background: #f1f5f9;
+  }
+
+  .transfer-progress::-webkit-progress-value {
+    border-radius: 9999px;
+    background: #4f46e5;
+  }
+
+  .transfer-progress::-moz-progress-bar {
+    border-radius: 9999px;
+    background: #4f46e5;
+  }
+
+  .transfer-progress-completed::-webkit-progress-value {
+    background: #10b981;
+  }
+
+  .transfer-progress-completed::-moz-progress-bar {
+    background: #10b981;
+  }
+
+  .transfer-progress-failed::-webkit-progress-value {
+    background: #f43f5e;
+  }
+
+  .transfer-progress-failed::-moz-progress-bar {
+    background: #f43f5e;
   }
 }
