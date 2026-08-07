@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
@@ -26,7 +28,7 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: "npm.cmd run dev -- --hostname 127.0.0.1",
+      command: `${npmCommand} run dev -- --hostname 127.0.0.1`,
       cwd: ".",
       url: "http://127.0.0.1:3000",
       reuseExistingServer: true,
