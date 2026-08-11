@@ -4,7 +4,15 @@ import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 
-export default function ShareQrCode({ value }: { value: string }) {
+export default function ShareQrCode({
+  value,
+  label = "QR code containing the complete private share link",
+  fileName = "zerodrop-private-link.png",
+}: {
+  value: string;
+  label?: string;
+  fileName?: string;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false);
   const [ready, setReady] = useState(false);
@@ -34,12 +42,12 @@ export default function ShareQrCode({ value }: { value: string }) {
     if (!canvas || !ready) return;
     const link = document.createElement("a");
     link.href = canvas.toDataURL("image/png");
-    link.download = "zerodrop-private-link.png";
+    link.download = fileName;
     link.click();
   };
   return (
     <div>
-      <canvas ref={canvasRef} className="mx-auto h-56 w-56 rounded-xl" aria-label="QR code containing the complete private share link" />
+      <canvas ref={canvasRef} className="mx-auto h-56 w-56 rounded-xl" aria-label={label} />
       <button type="button" disabled={!ready} onClick={download} className="mx-auto mt-3 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:text-slate-400">
         <Download className="h-3.5 w-3.5" aria-hidden="true" /> Download QR
       </button>

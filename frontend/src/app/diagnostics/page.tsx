@@ -49,6 +49,7 @@ export default function DiagnosticsPage() {
             <Result label="CompressionStream" value={supported(result.compressionStreamSupported)} />
             <Result label="Folder access" value={supported(result.fileSystemAccessSupported)} />
             <Result label="WebSocket signaling" value={result.signalingReachable ? "Reachable" : "Not reachable"} />
+            <Result label="Signaling transport" value={result.signalingSecure ? "WSS (encrypted)" : "WS (development only)"} />
             <Result label="WebRTC loopback" value={result.peerConnectionEstablished ? "Connected" : "Not connected"} />
             <Result label="STUN" value={result.stunReachable ? "Reachable (srflx found)" : "No srflx candidate found"} />
             <Result label="TURN" value={!result.turnConfigured ? "Not configured" : result.turnReachable ? "Reachable (relay found)" : "Configured; no relay found"} />

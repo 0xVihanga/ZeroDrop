@@ -92,6 +92,7 @@ describe("browser cryptography", () => {
       oneTime: false,
       folderTransfer: false,
       streamingTransfer: false,
+      privacyMode: false,
     });
   });
 
@@ -109,5 +110,10 @@ describe("browser cryptography", () => {
   it("parses and validates the large-file streaming marker", () => {
     expect(parseShareSecret("#?key=abc&stream=1").streamingTransfer).toBe(true);
     expect(() => parseShareSecret("#?key=abc&stream=true")).toThrow("streaming-transfer setting");
+  });
+
+  it("parses and validates Privacy Mode", () => {
+    expect(parseShareSecret("#?key=abc&privacy=1").privacyMode).toBe(true);
+    expect(() => parseShareSecret("#?key=abc&privacy=true")).toThrow("Privacy Mode setting");
   });
 });

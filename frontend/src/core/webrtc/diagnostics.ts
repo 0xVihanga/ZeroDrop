@@ -1,4 +1,4 @@
-import { DEFAULT_SIGNALING_URL } from "../signaling/SignalingClient";
+import { DEFAULT_SIGNALING_URL, validateSignalingUrl } from "../signaling/SignalingClient";
 import {
   deriveConnectionQuality,
   type ConnectionQualitySnapshot,
@@ -25,6 +25,7 @@ export interface SelectedCandidateTypes {
 
 export interface DiagnosticsResult extends CapabilitySummary {
   signalingReachable: boolean;
+  signalingSecure: boolean;
   stunReachable: boolean;
   turnConfigured: boolean;
   turnReachable: boolean;
@@ -102,13 +103,15 @@ export async function runNetworkDiagnostics(timeoutMs = 8_000): Promise<Diagnost
       : undefined,
   });
   const configuration = rtcConfigurationFromEnvironment();
+  const signalingUrl = validateSignalingUrl(DEFAULT_SIGNALING_URL);
+  const signalingSecure = signalingUrl.protocol === "wss:";
   const turnConfigured = (configuration.iceServers ?? []).some((server) =>
     (typeof server.urls === "string" ? [server.urls] : server.urls)
       .some((url) => /^turns?:/i.test(url)),
   );
-  const signalingTask = checkSignaling(DEFAULT_SIGNALING_URL, timeoutMs, capabilities.webSocketSupported);
+  const signalingTask = checkSignaling(signalingUrl.toString(), timeoutMs, capabilities.webSocketSupported);
   if (!capabilities.peerConnectionSupported || !capabilities.dataChannelSupported) {
-    return unsupportedResult(capabilities, await signalingTask, turnConfigured);
+    return unsupportedResult(capabilities, await signalingTask, signalingSecure, turnConfigured);
   }
 
   const startedAt = performance.now();
@@ -153,6 +156,7 @@ export async function runNetworkDiagnostics(timeoutMs = 8_000): Promise<Diagnost
     return {
       ...capabilities,
       signalingReachable: await signalingTask,
+      signalingSecure,
       stunReachable: candidateTypes.has("srflx"),
       turnConfigured,
       turnReachable: candidateTypes.has("relay"),
@@ -176,11 +180,13 @@ export async function runNetworkDiagnostics(timeoutMs = 8_000): Promise<Diagnost
 function unsupportedResult(
   capabilities: CapabilitySummary,
   signalingReachable: boolean,
+  signalingSecure: boolean,
   turnConfigured: boolean,
 ): DiagnosticsResult {
   return {
     ...capabilities,
     signalingReachable,
+    signalingSecure,
     stunReachable: false,
     turnConfigured,
     turnReachable: false,

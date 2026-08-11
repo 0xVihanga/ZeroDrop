@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type ConsoleMessage } from "@playwright/test";
+import { expect, test, type Browser, type ConsoleMessage, type Page } from "@playwright/test";
 
 function reportWebRtcDiagnostics(peer: string, message: ConsoleMessage): void {
   if (
@@ -32,6 +32,7 @@ async function transferFile(
 
   const downloadPromise = receiver.waitForEvent("download");
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
+  await confirmUntrustedTransfer(sender, receiver);
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe(file.name);
   const stream = await download.createReadStream();
@@ -45,12 +46,89 @@ async function transferFile(
   await receiverContext.close();
 }
 
+async function confirmUntrustedTransfer(sender: Page, receiver: Page): Promise<void> {
+  await expect(sender.getByLabel("Device verification code")).toHaveText(/\d{3}-\d{3}/);
+  const code = await sender.getByLabel("Device verification code").textContent();
+  await expect(receiver.getByLabel("Device verification code")).toHaveText(code!);
+  await sender.getByRole("button", { name: "Matches" }).click();
+  await receiver.getByRole("button", { name: "Matches" }).click();
+  await expect(receiver.getByRole("dialog", { name: "Incoming transfer approval" })).toBeVisible();
+  await receiver.getByRole("button", { name: "Accept" }).click();
+}
+
+async function pastePng(page: Page): Promise<void> {
+  await expect(page.getByText("Drop files here")).toBeVisible();
+  await page.evaluate(() => {
+    const bytes = Uint8Array.from(
+      atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X8X7WQAAAABJRU5ErkJggg=="),
+      (character) => character.charCodeAt(0),
+    );
+    const file = new File([bytes], "screenshot.png", { type: "image/png" });
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      },
+    });
+    window.dispatchEvent(pasteEvent);
+  });
+}
+
 test("transfers a deterministic text file", async ({ browser }) => {
   await transferFile(browser, {
     name: "deterministic.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("ZeroDrop deterministic browser transfer\n", "utf8"),
   });
+});
+
+test("transfers secure text into the verified receiver view", async ({ browser }) => {
+  const senderContext = await browser.newContext();
+  const receiverContext = await browser.newContext();
+  const sender = await senderContext.newPage();
+  const receiver = await receiverContext.newPage();
+  const message = "Encrypted clipboard-style text 🐯";
+
+  await sender.goto("/");
+  await sender.getByRole("tab", { name: "Text" }).click();
+  await sender.getByLabel("Secure text").fill(message);
+  await sender.getByRole("button", { name: "Encrypt & Share text" }).click();
+  const shareUrl = (await sender.getByLabel("Private share link", { exact: true }).textContent())!;
+  await receiver.goto(shareUrl);
+
+  await confirmUntrustedTransfer(sender, receiver);
+
+  await expect(receiver.getByText("Verified text received")).toBeVisible({ timeout: 60_000 });
+  await expect(receiver.getByText(message, { exact: true })).toBeVisible();
+  await expect(receiver.getByRole("button", { name: "Copy received content" })).toBeVisible();
+  await receiver.getByRole("button", { name: "Clear received text" }).click();
+  await expect(receiver.getByText(message, { exact: true })).toHaveCount(0);
+
+  await senderContext.close();
+  await receiverContext.close();
+});
+
+test("transfers a pasted image into the verified receiver preview", async ({ browser }) => {
+  const context = await browser.newContext();
+  const sender = await context.newPage();
+  const receiver = await context.newPage();
+
+  await sender.goto("/");
+  await pastePng(sender);
+  await expect(sender.getByRole("img", { name: "Pasted clipboard preview" })).toBeVisible();
+  await sender.getByRole("button", { name: "Encrypt & Share image" }).click();
+  const shareUrl = (await sender.getByLabel("Private share link", { exact: true }).textContent())!;
+  await receiver.goto(shareUrl);
+
+  await confirmUntrustedTransfer(sender, receiver);
+
+  await expect(receiver.getByText("Verified image received")).toBeVisible({ timeout: 60_000 });
+  await expect(receiver.getByRole("img", { name: "Received shared image" })).toBeVisible();
+  await expect(receiver.getByRole("link", { name: "Download image" })).toBeVisible();
+  await receiver.getByRole("button", { name: "Remove image" }).click();
+  await expect(receiver.getByText("Verified image received")).toHaveCount(0);
+
+  await context.close();
 });
 
 test("transfers a small image", async ({ browser }) => {
@@ -100,6 +178,7 @@ test("transfers multiple files with independent downloads", async ({ browser }) 
   await receiver.goto(shareUrl);
   await expect(receiver.getByText("Waiting for sender")).toBeVisible();
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
+  await confirmUntrustedTransfer(sender, receiver);
   await sender.getByRole("button", { name: "Pause" }).click();
   await expect(sender.getByText("Transfer paused")).toBeVisible();
   await expect(receiver.getByText("Transfer paused")).toBeVisible();

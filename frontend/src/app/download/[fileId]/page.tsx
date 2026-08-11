@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Download, FolderOpen, LockKeyhole, ShieldCheck } from "lucide-react";
 
+import ReceivedContent from "../../../components/ReceivedContent";
 import ReceiverPanel from "../../../components/transfer/ReceiverPanel";
 import {
   deriveKeyFromPin,
@@ -15,6 +16,7 @@ import {
   chooseDestinationDirectory,
   type WritableDirectoryHandle,
 } from "../../../core/transfer/folderTransfer";
+import type { ReceivedShareContent } from "../../../core/share/shareContent";
 
 export default function DownloadPage() {
   const routeParams = useParams<{ fileId?: string | string[] }>();
@@ -35,12 +37,14 @@ export default function DownloadPage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | undefined>();
   const [oneTime, setOneTime] = useState(false);
+  const [privacyMode, setPrivacyMode] = useState(false);
   const [folderTransfer, setFolderTransfer] = useState(false);
   const [streamingTransfer, setStreamingTransfer] = useState(false);
   const [destination, setDestination] = useState<WritableDirectoryHandle | null>(null);
   const [destinationError, setDestinationError] = useState<string | null>(null);
   const [isDerivingPin, setIsDerivingPin] = useState(false);
   const [completedSecurely, setCompletedSecurely] = useState(false);
+  const [receivedContent, setReceivedContent] = useState<ReceivedShareContent | null>(null);
 
   useEffect(() => {
     if (!normalizedFileId) return;
@@ -55,6 +59,7 @@ export default function DownloadPage() {
       if (cancelled) return;
       setExpiresAt(descriptor.expiresAt);
       setOneTime(descriptor.oneTime);
+      setPrivacyMode(descriptor.privacyMode);
       setFolderTransfer(descriptor.folderTransfer);
       setStreamingTransfer(descriptor.streamingTransfer);
       if (descriptor.mode === "pin") {
@@ -102,6 +107,7 @@ export default function DownloadPage() {
     setPinError(null);
     setExpiresAt(undefined);
     setOneTime(false);
+    setPrivacyMode(false);
     setFolderTransfer(false);
     setStreamingTransfer(false);
     setDestination(null);
@@ -115,8 +121,8 @@ export default function DownloadPage() {
           <div className="mx-auto mb-5 inline-flex rounded-2xl bg-indigo-100 p-3 text-indigo-600">
             <Download className="h-7 w-7" aria-hidden="true" />
           </div>
-          <h1 className="text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">Receiving a secure file</h1>
-          <p className="mt-3 text-slate-600">The file is decrypted only in this browser and downloads automatically when complete.</p>
+          <h1 className="text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">Receiving secure content</h1>
+          <p className="mt-3 text-slate-600">Content is decrypted and integrity-verified only in this browser.</p>
         </header>
 
         {!normalizedFileId ? (
@@ -127,6 +133,14 @@ export default function DownloadPage() {
               {roomError?.message ?? "The download link does not contain a valid file identifier."}
             </p>
           </section>
+        ) : completedSecurely && receivedContent ? (
+          <ReceivedContent
+            content={receivedContent}
+            onClear={() => setReceivedContent(null)}
+            onSecretConsumed={() => {
+              setReceivedContent((current) => current?.kind === "secret" ? { ...current, secret: "" } : current);
+            }}
+          />
         ) : completedSecurely ? (
           <section className="rounded-3xl border border-emerald-200 bg-emerald-50 p-6 text-center" role="status">
             <ShieldCheck className="mx-auto h-8 w-8 text-emerald-600" aria-hidden="true" />
@@ -168,7 +182,9 @@ export default function DownloadPage() {
             encryptionKey={key}
             expiresAt={expiresAt}
             oneTime={oneTime}
+            privacyMode={privacyMode}
             folderDestination={destination ?? undefined}
+            onContentReceived={setReceivedContent}
             onSessionReleased={releaseCompletedSession}
           />
         ) : pinSalt ? (

@@ -51,6 +51,7 @@ export interface ShareSecretDescriptor {
   oneTime: boolean;
   folderTransfer: boolean;
   streamingTransfer: boolean;
+  privacyMode: boolean;
 }
 
 export function parseShareSecret(hashString: string): ShareSecretDescriptor {
@@ -78,6 +79,11 @@ export function parseShareSecret(hashString: string): ShareSecretDescriptor {
     throw new Error("The streaming-transfer setting in the URL fragment is invalid.");
   }
   const streamingTransfer = streamingValue === "1" || folderTransfer;
+  const privacyValue = parameters.get("privacy");
+  if (privacyValue !== null && privacyValue !== "1") {
+    throw new Error("The Privacy Mode setting in the URL fragment is invalid.");
+  }
+  const privacyMode = privacyValue === "1";
   if (parameters.get("pin") === "1") {
     const salt = parameters.get("salt");
     if (!salt) throw new Error("The PIN-protected link is missing its derivation salt.");
@@ -86,9 +92,9 @@ export function parseShareSecret(hashString: string): ShareSecretDescriptor {
       throw new Error("The PIN-protected link has an invalid derivation salt.");
     }
     decodedSalt.fill(0);
-    return { mode: "pin", salt, expiresAt, oneTime, folderTransfer, streamingTransfer };
+    return { mode: "pin", salt, expiresAt, oneTime, folderTransfer, streamingTransfer, privacyMode };
   }
-  return { mode: "key", keyValue: parameters.get("key") ?? hash, expiresAt, oneTime, folderTransfer, streamingTransfer };
+  return { mode: "key", keyValue: parameters.get("key") ?? hash, expiresAt, oneTime, folderTransfer, streamingTransfer, privacyMode };
 }
 
 export async function generateEncryptionKey(): Promise<CryptoKey> {

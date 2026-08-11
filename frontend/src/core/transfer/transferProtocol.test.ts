@@ -126,4 +126,37 @@ describe("transfer framing and crypto", () => {
       compression: "zip",
     }))).toThrow("Invalid metadata");
   });
+
+  it("defaults legacy metadata to files and validates Phase A content kinds", () => {
+    const metadata = {
+      type: "metadata",
+      protocolVersion: 2,
+      transferId: "11111111-2222-4333-8444-555555555555",
+      fileIndex: 0,
+      fileCount: 1,
+      entryKind: "file",
+      relativePath: "shared-text.txt",
+      folderTransfer: false,
+      fileName: "shared-text.txt",
+      mimeType: "text/plain",
+      totalSize: 12,
+      chunkSize: 1024,
+      totalChunks: 1,
+      batchTotalSize: 12,
+      encryptionAlgorithm: "AES-256-GCM",
+      integrityAlgorithm: "SHA-256",
+      integrityDigest: "A".repeat(43),
+      compression: "none",
+    };
+    expect(parseControlMessage(JSON.stringify(metadata))).toMatchObject({ contentKind: "file" });
+    expect(parseControlMessage(JSON.stringify({ ...metadata, contentKind: "text" })))
+      .toMatchObject({ contentKind: "text" });
+    expect(() => parseControlMessage(JSON.stringify({ ...metadata, contentKind: "chat" })))
+      .toThrow("Invalid metadata");
+    expect(() => parseControlMessage(JSON.stringify({
+      ...metadata,
+      contentKind: "image",
+      mimeType: "image/svg+xml",
+    }))).toThrow("Invalid metadata");
+  });
 });

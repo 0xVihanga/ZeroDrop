@@ -135,6 +135,10 @@ impl AppState {
         let mut room = self.rooms.entry(room_id.clone()).or_default();
         match room.policy {
             None => room.policy = Some(policy),
+            // A pairing joiner knows only the short-lived room code. It may omit
+            // policy values; the creator's server-enforced expiry/one-time policy
+            // remains authoritative and cannot be weakened by the joiner.
+            Some(_) if policy == RoomPolicy::default() => {}
             Some(existing) if existing != policy => return Err(StateError::RoomPolicyMismatch),
             Some(_) => {}
         }
@@ -479,6 +483,28 @@ mod tests {
             state.join("once".into(), "second".into(), sender().0, policy),
             Err(StateError::RoomConsumed)
         ));
+    }
+
+    #[test]
+    fn joiner_may_adopt_creator_policy_without_weakening_it() {
+        let state = AppState::new();
+        let policy = RoomPolicy {
+            expires_at: Some(now_millis() + 60_000),
+            one_time: true,
+        };
+        state
+            .join("pairing".into(), "creator".into(), sender().0, policy)
+            .unwrap();
+        state
+            .join(
+                "pairing".into(),
+                "joiner".into(),
+                sender().0,
+                RoomPolicy::default(),
+            )
+            .unwrap();
+        let room = state.rooms.get("pairing").unwrap();
+        assert_eq!(room.policy, Some(policy));
     }
 
     #[test]

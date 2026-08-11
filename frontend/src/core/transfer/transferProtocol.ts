@@ -1,5 +1,12 @@
 import { decryptChunk, encryptChunk } from "../crypto/cryptoService";
 import type { CompressionAlgorithm } from "./compression";
+import {
+  MAX_SHARED_IMAGE_BYTES,
+  MAX_SHARED_TEXT_BYTES,
+  isShareContentKind,
+  isSupportedSharedImageMimeType,
+  type ShareContentKind,
+} from "../share/contentTypes";
 
 export const TRANSFER_PROTOCOL_VERSION = 2;
 export const DEFAULT_CHUNK_SIZE = 64 * 1024;
@@ -24,6 +31,7 @@ export interface TransferMetadata {
   folderTransfer: boolean;
   fileName: string;
   mimeType: string;
+  contentKind: ShareContentKind;
   totalSize: number;
   chunkSize: number;
   totalChunks: number;
@@ -36,7 +44,7 @@ export interface TransferMetadata {
 
 export type TransferControlMessage =
   | TransferMetadata
-  | { type: "entryDisposition"; transferId: string; action: "transfer" | "skip" }
+  | { type: "entryDisposition"; transferId: string; action: "transfer" | "skip" | "reject" }
   | {
     type: "acknowledgement";
     transferId: string;
@@ -186,7 +194,7 @@ export function parseControlMessage(data: string): TransferControlMessage {
   } else if (value.type === "entryDisposition") {
     if (
       validTransferId(value.transferId)
-      && (value.action === "transfer" || value.action === "skip")
+      && (value.action === "transfer" || value.action === "skip" || value.action === "reject")
     ) return value as unknown as TransferControlMessage;
   } else if (value.type === "keyChallenge" || value.type === "keyConfirmation") {
     if (
@@ -211,6 +219,7 @@ export function parseControlMessage(data: string): TransferControlMessage {
     const relativePath = value.relativePath ?? value.fileName;
     const folderTransfer = value.folderTransfer ?? false;
     const compression = value.compression ?? "none";
+    const contentKind = value.contentKind ?? "file";
     if (
       value.protocolVersion === TRANSFER_PROTOCOL_VERSION &&
       validTransferId(value.transferId) &&
@@ -224,6 +233,18 @@ export function parseControlMessage(data: string): TransferControlMessage {
       (folderTransfer || (entryKind === "file" && relativePath === value.fileName)) &&
       validFileName(value.fileName) &&
       validMimeType(value.mimeType) &&
+      isShareContentKind(contentKind) &&
+      (entryKind === "file" || contentKind === "file") &&
+      (!["text", "clipboard", "secret"].includes(contentKind) || (
+        value.mimeType.toLowerCase().startsWith("text/plain")
+        && nonNegativeInteger(value.totalSize)
+        && value.totalSize <= MAX_SHARED_TEXT_BYTES
+      )) &&
+      (contentKind !== "image" || (
+        isSupportedSharedImageMimeType(value.mimeType)
+        && nonNegativeInteger(value.totalSize)
+        && value.totalSize <= MAX_SHARED_IMAGE_BYTES
+      )) &&
       nonNegativeInteger(value.totalSize) &&
       nonNegativeInteger(value.chunkSize) && value.chunkSize > 0 && value.chunkSize <= MAX_CHUNK_SIZE &&
       nonNegativeInteger(value.totalChunks) &&
@@ -231,7 +252,7 @@ export function parseControlMessage(data: string): TransferControlMessage {
       value.encryptionAlgorithm === "AES-256-GCM" &&
       value.integrityAlgorithm === "SHA-256" &&
       typeof value.integrityDigest === "string" && /^[A-Za-z0-9_-]{43}$/.test(value.integrityDigest)
-    ) return { ...value, entryKind, relativePath, folderTransfer, compression } as unknown as TransferMetadata;
+    ) return { ...value, entryKind, relativePath, folderTransfer, compression, contentKind } as unknown as TransferMetadata;
   }
   throw new Error(`Invalid ${value.type} transfer control message.`);
 }

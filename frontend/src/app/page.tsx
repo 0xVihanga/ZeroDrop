@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 
-import FileUploader from "../components/FileUploader";
+import ShareContentPicker from "../components/ShareContentPicker";
 import SenderPanel from "../components/transfer/SenderPanel";
 import TransferHistory from "../components/TransferHistory";
 import {
@@ -17,6 +17,7 @@ import {
   type TransferSelection,
 } from "../core/transfer/folderTransfer";
 import type { CompressionPreference } from "../core/transfer/compression";
+import { ZERODROP_COMMAND_EVENT, type ZeroDropCommandId } from "../core/session/commandPalette";
 
 interface ShareSession {
   selection: TransferSelection;
@@ -26,6 +27,8 @@ interface ShareSession {
   expiresAt?: number;
   oneTime: boolean;
   compressionPreference: CompressionPreference;
+  privacyMode: boolean;
+  secretMode: boolean;
 }
 
 export default function SenderPage() {
@@ -37,9 +40,15 @@ export default function SenderPage() {
   const [expiryMinutes, setExpiryMinutes] = useState(0);
   const [oneTime, setOneTime] = useState(false);
   const [compressionPreference, setCompressionPreference] = useState<CompressionPreference>("auto");
+  const [privacyMode, setPrivacyMode] = useState(false);
   const [uploaderVersion, setUploaderVersion] = useState(0);
   const [completedSecurely, setCompletedSecurely] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transferPinRef = useRef(transferPin);
+  const expiryMinutesRef = useRef(expiryMinutes);
+  const oneTimeRef = useRef(oneTime);
+  const compressionPreferenceRef = useRef(compressionPreference);
+  const privacyModeRef = useRef(privacyMode);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -51,11 +60,14 @@ export default function SenderPage() {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
   }, []);
 
-  const createShareSession = useCallback(async (selection: TransferSelection) => {
+  const createShareSession = useCallback(async (
+    selection: TransferSelection,
+    startImmediately = false,
+  ) => {
     setIsPreparing(true);
     setCompletedSecurely(false);
     try {
-      const normalizedPin = transferPin.trim();
+      const normalizedPin = transferPinRef.current.trim();
       const pinProtected = normalizedPin ? await createPinProtectedKey(normalizedPin) : null;
       const key = pinProtected?.key ?? await generateEncryptionKey();
       const parameters = new URLSearchParams();
@@ -65,25 +77,45 @@ export default function SenderPage() {
       } else {
         parameters.set("key", await exportKeyToHash(key));
       }
-      const expiresAt = expiryMinutes > 0 ? Date.now() + expiryMinutes * 60_000 : undefined;
+      const selectedExpiryMinutes = expiryMinutesRef.current;
+      const secretMode = selection.entries.some((entry) => entry.kind === "file" && entry.contentKind === "secret");
+      const selectedOneTime = oneTimeRef.current || secretMode;
+      const selectedCompressionPreference = compressionPreferenceRef.current;
+      const selectedPrivacyMode = privacyModeRef.current;
+      const effectiveExpiryMinutes = secretMode && selectedExpiryMinutes === 0 ? 15 : selectedExpiryMinutes;
+      const expiresAt = effectiveExpiryMinutes > 0
+        ? Date.now() + effectiveExpiryMinutes * 60_000
+        : undefined;
       if (expiresAt) parameters.set("expires", String(expiresAt));
-      if (oneTime) parameters.set("once", "1");
+      if (selectedOneTime) parameters.set("once", "1");
+      if (selectedPrivacyMode) parameters.set("privacy", "1");
       if (selection.rootDirectoryName) parameters.set("folder", "1");
       if (requiresStreamingDestination(selection)) parameters.set("stream", "1");
       const roomId = crypto.randomUUID();
       const shareUrl = `${window.location.origin}/download/${roomId}#?${parameters}`;
-      setStartToken(0);
-      setSession({ selection, key, roomId, shareUrl, expiresAt, oneTime, compressionPreference });
+      setStartToken(startImmediately ? 1 : 0);
+      setSession({
+        selection,
+        key,
+        roomId,
+        shareUrl,
+        expiresAt,
+        oneTime: selectedOneTime,
+        compressionPreference: selectedCompressionPreference,
+        privacyMode: selectedPrivacyMode,
+        secretMode,
+      });
     } catch (error) {
       showNotice(error instanceof Error ? error.message : "Could not create an encryption key.");
     } finally {
       setIsPreparing(false);
     }
-  }, [compressionPreference, expiryMinutes, oneTime, showNotice, transferPin]);
+  }, [showNotice]);
 
   const releaseCompletedSession = useCallback(() => {
     setSession(null);
     setStartToken(0);
+    transferPinRef.current = "";
     setTransferPin("");
     setUploaderVersion((current) => current + 1);
     setCompletedSecurely(true);
@@ -99,6 +131,22 @@ export default function SenderPage() {
     }
   }, [session, showNotice]);
 
+  useEffect(() => {
+    const command = (event: Event) => {
+      const id = (event as CustomEvent<ZeroDropCommandId>).detail;
+      if (id === "togglePrivacyMode" && !session) {
+        const enabled = !privacyModeRef.current;
+        privacyModeRef.current = enabled;
+        setPrivacyMode(enabled);
+      }
+      if (id === "copyShareLink") void copyLink();
+      if (id === "showQr") document.getElementById("share-qr")?.scrollIntoView({ behavior: "smooth" });
+      if (id === "openChat") document.getElementById("session-chat")?.scrollIntoView({ behavior: "smooth" });
+    };
+    window.addEventListener(ZERODROP_COMMAND_EVENT, command);
+    return () => window.removeEventListener(ZERODROP_COMMAND_EVENT, command);
+  }, [copyLink, session]);
+
   return (
     <main className="min-h-screen bg-gradient-to-b from-indigo-50 via-slate-50 to-white px-4 py-10 text-slate-900 sm:px-6 lg:py-16">
       <div className="mx-auto max-w-2xl">
@@ -109,7 +157,7 @@ export default function SenderPage() {
           </div>
           <h1 className="text-4xl font-black tracking-tight text-slate-950 sm:text-5xl">ZeroDrop</h1>
           <p className="mx-auto mt-4 max-w-lg text-base leading-7 text-slate-600 sm:text-lg">
-            Share a file directly from your browser. It is encrypted before it ever leaves your device.
+            Share files, text, and clipboard images directly from your browser. Content is encrypted before it leaves your device.
           </p>
         </header>
 
@@ -123,7 +171,10 @@ export default function SenderPage() {
               minLength={4}
               maxLength={128}
               autoComplete="new-password"
-              onChange={(event) => setTransferPin(event.target.value)}
+              onChange={(event) => {
+                transferPinRef.current = event.target.value;
+                setTransferPin(event.target.value);
+              }}
               placeholder="Leave empty for link-only access"
               className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 font-normal outline-none focus:border-indigo-500"
             />
@@ -133,7 +184,11 @@ export default function SenderPage() {
             <select
               value={expiryMinutes}
               disabled={Boolean(session)}
-              onChange={(event) => setExpiryMinutes(Number(event.target.value))}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                expiryMinutesRef.current = value;
+                setExpiryMinutes(value);
+              }}
               className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 font-normal outline-none focus:border-indigo-500"
             >
               <option value={0}>No explicit expiry</option>
@@ -147,17 +202,38 @@ export default function SenderPage() {
               type="checkbox"
               checked={oneTime}
               disabled={Boolean(session)}
-              onChange={(event) => setOneTime(event.target.checked)}
+              onChange={(event) => {
+                oneTimeRef.current = event.target.checked;
+                setOneTime(event.target.checked);
+              }}
               className="h-4 w-4 rounded border-slate-300 text-indigo-600"
             />
             Make this a one-time link
           </label>
+          <label className="flex items-center gap-3 rounded-xl bg-violet-50 p-3 text-sm font-semibold text-violet-900 sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={privacyMode}
+              disabled={Boolean(session)}
+              onChange={(event) => {
+                privacyModeRef.current = event.target.checked;
+                setPrivacyMode(event.target.checked);
+              }}
+              className="h-4 w-4 rounded border-violet-300 text-violet-700"
+            />
+            Privacy Mode: {privacyMode ? "ON" : "OFF"}
+          </label>
+          {privacyMode && <p className="rounded-xl bg-violet-50 px-3 py-2 text-xs leading-5 text-violet-800 sm:col-span-2">Pre-approval names and previews, local session history, and notification details are suppressed. Session state is cleared aggressively on disconnect.</p>}
           <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
             Optional compression
             <select
               value={compressionPreference}
               disabled={Boolean(session)}
-              onChange={(event) => setCompressionPreference(event.target.value as CompressionPreference)}
+              onChange={(event) => {
+                const value = event.target.value as CompressionPreference;
+                compressionPreferenceRef.current = value;
+                setCompressionPreference(value);
+              }}
               className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 font-normal outline-none focus:border-indigo-500"
             >
               <option value="auto">Automatic (gzip)</option>
@@ -170,13 +246,15 @@ export default function SenderPage() {
           <p className="text-xs leading-5 text-slate-500 sm:col-span-2">The sender explicitly approves transfer by selecting Encrypt &amp; Share. PIN, expiry, and one-time settings stay in the private URL fragment.</p>
         </section>
 
-        <FileUploader
+        <ShareContentPicker
           key={uploaderVersion}
           onSelectionSelected={(selection) => { void createShareSession(selection); }}
           onEncryptAndShare={(selection) => {
             if (session?.selection === selection) setStartToken((current) => current + 1);
           }}
+          onImmediateShare={(selection) => { void createShareSession(selection, true); }}
           disabled={isPreparing}
+          sessionActive={Boolean(session)}
         />
 
         {session && (
@@ -193,6 +271,8 @@ export default function SenderPage() {
               onCopy={() => { void copyLink(); }}
               onSessionReleased={releaseCompletedSession}
               compressionPreference={session.compressionPreference}
+              privacyMode={session.privacyMode}
+              secretMode={session.secretMode}
             />
           </div>
         )}

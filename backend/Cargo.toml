@@ -3,6 +3,10 @@ name = "backend"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+shuttle = ["dep:shuttle-axum", "dep:shuttle-runtime"]
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.7", features = ["ws"] }
@@ -14,3 +18,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 dashmap = "5.4"
 futures = "0.3"
 rand = "0.8"
+shuttle-axum = { version = "0.57.0", default-features = false, features = ["axum-0-7"], optional = true }
+shuttle-runtime = { version = "0.57.0", default-features = false, optional = true }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

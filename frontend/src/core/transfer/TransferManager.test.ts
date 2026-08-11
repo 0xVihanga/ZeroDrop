@@ -6,6 +6,7 @@ import { generateEncryptionKey } from "../crypto/cryptoService";
 import { SessionError } from "../errors";
 import type { TransferSourceEntry } from "./folderTransfer";
 import type { TransferChannels } from "./dataChannels";
+import { createContentEnvelope, type SessionContentEnvelope } from "../session/contentProtocol";
 
 class LinkedDataChannel extends EventTarget {
   binaryType: BinaryType = "arraybuffer";
@@ -85,6 +86,55 @@ beforeAll(() => {
 });
 
 describe("TransferManager lifecycle", () => {
+  it("keeps authenticated session control responsive during an active file transfer", async () => {
+    const [senderChannels, receiverChannels] = channelBundles();
+    const key = await generateEncryptionKey();
+    const receivedContent: SessionContentEnvelope[] = [];
+    const errors: Error[] = [];
+    new TransferManager(receiverChannels, key, "receiver", {
+      sessionId: "priority_session",
+      onSessionContent: (message) => receivedContent.push(message),
+      onTransferRequest: () => true,
+      onError: (error) => errors.push(error),
+    });
+    const sender = new TransferManager(senderChannels, key, "sender", {
+      sessionId: "priority_session",
+      onSessionContent: () => undefined,
+      acknowledgementTimeoutMs: 100,
+      onError: (error) => errors.push(error),
+    });
+    const transfer = sender.send(testFile("x".repeat(32 * 1024), "active.bin"), 4 * 1024);
+    sender.sendSessionContent(createContentEnvelope("priority_session", "control", { action: "chat-remains-responsive" }));
+    await transfer;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errors).toEqual([]);
+    expect(receivedContent[0]?.payload).toEqual({ action: "chat-remains-responsive" });
+  });
+
+  it("preserves validated text presentation metadata through encrypted transfer", async () => {
+    const [senderChannel, receiverChannel] = channels();
+    const senderLink = senderChannel as unknown as LinkedDataChannel;
+    const key = await generateEncryptionKey();
+    const received: ReceivedFile[] = [];
+    const errors: Error[] = [];
+    new TransferManager(receiverChannel, key, "receiver", {
+      onFileReceived: (file) => received.push(file),
+      onError: (error) => errors.push(error),
+    });
+    const sender = new TransferManager(senderChannel, key, "sender", {
+      onError: (error) => errors.push(error),
+    });
+    const file = testFile("private note", "shared-text.txt");
+
+    await sender.send([{ kind: "file", relativePath: file.name, file, contentKind: "text" }]);
+
+    expect(errors).toEqual([]);
+    expect(senderLink.sentControlMessages.find((message) => message.type === "metadata"))
+      .toMatchObject({ contentKind: "text", mimeType: "text/plain" });
+    expect(received[0].contentKind).toBe("text");
+    expect(await received[0].blob.text()).toBe("private note");
+  });
+
   it("routes control, metadata, payload, and retransmission over separate channels", async () => {
     const [senderChannels, receiverChannels] = channelBundles();
     const transferChannel = senderChannels.transfer as unknown as LinkedDataChannel;
@@ -520,7 +570,9 @@ describe("TransferManager lifecycle", () => {
     });
     const sender = new TransferManager(senderChannel, key, "sender", {
       onError: (error) => errors.push(error),
-      acknowledgementTimeoutMs: 20,
+      // Leave headroom for concurrent Vitest worker load; this test controls
+      // recovery explicitly and is not intended to test the timeout boundary.
+      acknowledgementTimeoutMs: 250,
     });
     let suspended = false;
     let resolveSuspended!: () => void;
@@ -554,5 +606,26 @@ describe("TransferManager lifecycle", () => {
       expect(senderLink.binarySendCounts.get(sequence)).toBe(1);
     }
     expect(sender.getResumeSnapshot().completedFiles).toEqual(["resume.txt"]);
+  });
+
+  it("does not send content bytes when the receiver rejects the approval request", async () => {
+    const [senderChannels, receiverChannels] = channelBundles();
+    const payloadChannel = senderChannels.transfer as unknown as LinkedDataChannel;
+    const key = await generateEncryptionKey();
+    let approvalRequests = 0;
+    new TransferManager(receiverChannels, key, "receiver", {
+      onTransferRequest: () => {
+        approvalRequests += 1;
+        return false;
+      },
+      onError: () => {},
+    });
+    const sender = new TransferManager(senderChannels, key, "sender", { onError: () => {} });
+
+    await sender.send(testFile("must not cross the channel"), 4);
+
+    expect(approvalRequests).toBe(1);
+    expect(payloadChannel.binarySendCounts.size).toBe(0);
+    expect(sender.getSnapshot().state).toBe("cancelled");
   });
 });

@@ -14,6 +14,44 @@ import {
 export const DEFAULT_SIGNALING_URL =
   process.env.NEXT_PUBLIC_SIGNALING_URL ?? "ws://127.0.0.1:8080/ws";
 
+export function validateSignalingUrl(
+  value: string,
+  pageProtocol = typeof globalThis.location === "object" ? globalThis.location.protocol : undefined,
+): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new SessionError(
+      "SIGNALING_CONNECTION_FAILED",
+      "NEXT_PUBLIC_SIGNALING_URL must be a valid ws:// or wss:// URL.",
+      false,
+    );
+  }
+  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new SessionError(
+      "SIGNALING_CONNECTION_FAILED",
+      "NEXT_PUBLIC_SIGNALING_URL must use ws:// or wss://.",
+      false,
+    );
+  }
+  if (url.username || url.password || url.hash) {
+    throw new SessionError(
+      "SIGNALING_CONNECTION_FAILED",
+      "NEXT_PUBLIC_SIGNALING_URL must not contain credentials or a URL fragment.",
+      false,
+    );
+  }
+  if (pageProtocol === "https:" && url.protocol !== "wss:") {
+    throw new SessionError(
+      "SIGNALING_CONNECTION_FAILED",
+      "Secure ZeroDrop pages require a wss:// signaling URL; ws:// would be blocked as mixed content.",
+      false,
+    );
+  }
+  return url;
+}
+
 export interface SignalingClientOptions {
   connectionTimeoutMs?: number;
   maxReconnects?: number;
@@ -46,6 +84,7 @@ export class SignalingClient {
   private desiredOpen = false;
   private url = DEFAULT_SIGNALING_URL;
   private identity: { roomId: string; peerId: string; expiresAt?: number; oneTime?: boolean } | null = null;
+  private redactIdentityLogs = false;
 
   constructor(options: SignalingClientOptions = {}) {
     this.connectionTimeoutMs = options.connectionTimeoutMs ?? 10_000;
@@ -56,6 +95,10 @@ export class SignalingClient {
 
   getState(): SignalingState {
     return this.state;
+  }
+
+  setPrivacyLogRedaction(enabled: boolean): void {
+    this.redactIdentityLogs = enabled;
   }
 
   subscribeToMessages(listener: MessageListener): () => void {
@@ -75,14 +118,10 @@ export class SignalingClient {
   }
 
   connect(url = this.url): Promise<void> {
-    if (!/^wss?:\/\//i.test(url)) {
-      return Promise.reject(
-        new SessionError(
-          "SIGNALING_CONNECTION_FAILED",
-          "The signaling URL must use ws:// or wss://.",
-          false,
-        ),
-      );
+    try {
+      validateSignalingUrl(url);
+    } catch (error) {
+      return Promise.reject(error);
     }
     this.url = url;
     this.desiredOpen = true;
@@ -335,8 +374,8 @@ export class SignalingClient {
 
   private safeIdentity(): Record<string, string | undefined> {
     return {
-      roomId: this.identity?.roomId,
-      peerId: this.identity?.peerId,
+      roomId: this.redactIdentityLogs && this.identity ? "[redacted]" : this.identity?.roomId,
+      peerId: this.redactIdentityLogs && this.identity ? "[redacted]" : this.identity?.peerId,
       signalingState: this.state,
     };
   }

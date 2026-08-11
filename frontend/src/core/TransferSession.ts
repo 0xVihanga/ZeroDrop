@@ -8,6 +8,7 @@ import {
   type ReceivedFile,
   type DuplicateFileCandidate,
   type ReceivedEntrySink,
+  type TransferRequestCandidate,
   type TransferFileSnapshot,
   type TransferSnapshot,
   type VerificationState,
@@ -23,6 +24,24 @@ import {
   transferChannelRole,
   type TransferChannels,
 } from "./transfer/dataChannels";
+import { DeviceIdentityStore } from "./device/deviceIdentity";
+import { TrustedDeviceStore } from "./device/trustedDeviceStore";
+import { SessionDeviceAuthenticator } from "./device/sessionDeviceAuth";
+import type { DeviceTrustState, PublicDeviceIdentity } from "./device/deviceTypes";
+import {
+  SessionContentManager,
+  type SessionChatMessage,
+} from "./session/SessionContentManager";
+import { summarizeSessionActivity } from "./session/sessionActivity";
+
+export interface SessionActivitySnapshot {
+  filesSent: number;
+  filesReceived: number;
+  textShares: number;
+  clipboardShares: number;
+  chatMessages: number;
+  totalBytesTransferred: number;
+}
 
 export interface SessionSnapshot {
   role: PeerRole;
@@ -46,6 +65,17 @@ export interface SessionSnapshot {
   completedFiles: number;
   error: SessionError | null;
   connectionQuality: ConnectionQualitySnapshot | null;
+  trustState: DeviceTrustState;
+  peerIdentity: PublicDeviceIdentity | null;
+  identityVerificationCode: string | null;
+  identityVerificationConfirmed: boolean;
+  trustedAutoAccept: boolean;
+  privacyMode: boolean;
+  expiresAt: number | null;
+  connectedAt: number | null;
+  chatMessages: readonly SessionChatMessage[];
+  unreadChatMessages: number;
+  activity: SessionActivitySnapshot;
 }
 
 export interface TransferSessionOptions {
@@ -56,6 +86,7 @@ export interface TransferSessionOptions {
   peerId?: string;
   onFileReceived?: (file: ReceivedFile) => unknown | Promise<unknown>;
   onDuplicateFile?: (file: DuplicateFileCandidate) => boolean | Promise<boolean>;
+  onTransferRequest?: (request: TransferRequestCandidate) => boolean | Promise<boolean>;
   onEntryStart?: (file: DuplicateFileCandidate & { entryKind: "file" | "directory" }) => ReceivedEntrySink | null | Promise<ReceivedEntrySink | null>;
   expiresAt?: number;
   oneTime?: boolean;
@@ -63,6 +94,9 @@ export interface TransferSessionOptions {
   onTerminal?: (snapshot: SessionSnapshot) => void;
   onSessionReleased?: () => void;
   compressionPreference?: CompressionPreference;
+  identityStore?: DeviceIdentityStore;
+  trustedDevices?: TrustedDeviceStore;
+  privacyMode?: boolean;
 }
 
 type Listener = (snapshot: SessionSnapshot) => void;
@@ -89,6 +123,10 @@ export class TransferSession {
   private terminalNotified = false;
   private negotiatedMaxMessageSize: number | null = null;
   private sensitiveStateReleased = false;
+  private deviceAuthenticator: SessionDeviceAuthenticator | null = null;
+  private deviceAuthStarted = false;
+  private contentManager: SessionContentManager | null = null;
+  private activityReported = false;
 
   private snapshot: SessionSnapshot;
 
@@ -98,6 +136,7 @@ export class TransferSession {
     const { key, ...runtimeOptions } = options;
     this.key = key;
     this.options = { ...runtimeOptions, roomId, peerId };
+    this.signaling.setPrivacyLogRedaction(options.privacyMode ?? false);
     this.snapshot = {
       role: options.role,
       roomId,
@@ -120,6 +159,24 @@ export class TransferSession {
       completedFiles: 0,
       error: null,
       connectionQuality: null,
+      trustState: "untrusted",
+      peerIdentity: null,
+      identityVerificationCode: null,
+      identityVerificationConfirmed: false,
+      trustedAutoAccept: false,
+      privacyMode: options.privacyMode ?? false,
+      expiresAt: options.expiresAt ?? null,
+      connectedAt: null,
+      chatMessages: [],
+      unreadChatMessages: 0,
+      activity: {
+        filesSent: 0,
+        filesReceived: 0,
+        textShares: 0,
+        clipboardShares: 0,
+        chatMessages: 0,
+        totalBytesTransferred: 0,
+      },
     };
 
     this.peer = new PeerConnectionClient(options.role, {
@@ -218,6 +275,34 @@ export class TransferSession {
     if (!this.disposed) this.transfer?.resume();
   }
 
+  async confirmDeviceVerification(matches: boolean): Promise<void> {
+    if (!this.deviceAuthenticator) return;
+    await this.deviceAuthenticator.confirmVerification(matches);
+    if (!matches) {
+      this.fail(new SessionError("DATA_CHANNEL_FAILED", "Device verification code did not match.", false));
+    }
+  }
+
+  async sendChat(text: string): Promise<void> {
+    if (!this.contentManager || !this.deviceAuthenticator) {
+      throw new SessionError("DATA_CHANNEL_FAILED", "Chat is available after the peer connection opens.");
+    }
+    const authentication = await this.deviceAuthenticator.whenReady();
+    if (["identityChanged", "verificationFailed"].includes(authentication.trustState)) {
+      throw new SessionError("DATA_CHANNEL_FAILED", "Peer device authentication failed.", false);
+    }
+    await this.deviceAuthenticator.waitForUserConfirmation();
+    await this.contentManager.sendChat(text);
+  }
+
+  clearConversation(): void {
+    this.contentManager?.clearConversation();
+  }
+
+  markChatRead(): void {
+    this.contentManager?.markChatRead();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -226,6 +311,9 @@ export class TransferSession {
     this.transferUnsubscribe?.();
     this.transfer?.dispose();
     this.transfer = null;
+    this.deviceAuthenticator = null;
+    this.contentManager?.dispose();
+    this.contentManager = null;
     this.key = null;
     this.peer.close();
     this.signaling.disconnect();
@@ -234,6 +322,7 @@ export class TransferSession {
     this.entries = [];
     this.options.onFileReceived = undefined;
     this.options.onDuplicateFile = undefined;
+    this.options.onTransferRequest = undefined;
     this.options.onEntryStart = undefined;
     this.options.onCompleted = undefined;
     this.options.onTerminal = undefined;
@@ -315,8 +404,43 @@ export class TransferSession {
     this.transfer = new TransferManager(this.transferChannels, key, this.options.role, {
       onFileReceived: this.options.onFileReceived,
       onDuplicateFile: this.options.onDuplicateFile,
+      onTransferRequest: async (request) => {
+        const authentication = await this.deviceAuthenticator!.whenReady();
+        if (authentication.trustState === "verified" && authentication.autoAccept) return true;
+        await this.deviceAuthenticator!.waitForUserConfirmation();
+        return this.options.onTransferRequest?.(request) ?? true;
+      },
       onEntryStart: this.options.onEntryStart,
       onError: (error) => this.fail(error),
+      sessionId: this.options.roomId,
+      onDeviceControl: (message) => this.deviceAuthenticator?.handle(message),
+      onSessionContent: (message) => this.contentManager?.handle(message),
+    });
+    this.contentManager = new SessionContentManager({
+      sessionId: this.options.roomId,
+      key,
+      send: (message) => this.transfer?.sendSessionContent(message),
+      onUpdate: (content) => this.publish({
+        chatMessages: content.chatMessages,
+        unreadChatMessages: content.unreadChatMessages,
+        activity: {
+          ...this.snapshot.activity,
+          chatMessages: content.chatMessages.length,
+        },
+      }),
+    });
+    this.deviceAuthenticator = new SessionDeviceAuthenticator({
+      sessionId: this.options.roomId,
+      send: (message) => this.transfer?.sendDeviceControl(message),
+      identityStore: this.options.identityStore,
+      trustedDevices: this.options.trustedDevices,
+      onUpdate: (authentication) => this.publish({
+        trustState: authentication.trustState,
+        peerIdentity: authentication.peerIdentity,
+        identityVerificationCode: authentication.verificationCode,
+        identityVerificationConfirmed: authentication.verificationConfirmed,
+        trustedAutoAccept: authentication.autoAccept,
+      }),
     });
     this.transferUnsubscribe = this.transfer.subscribe((transfer) => this.syncTransfer(transfer));
     if (this.snapshot.connectionQuality) {
@@ -349,20 +473,39 @@ export class TransferSession {
     ) return;
     this.channelOpen = true;
     this.setTransferState("connecting");
+    if (!this.deviceAuthStarted) {
+      this.deviceAuthStarted = true;
+      void this.deviceAuthenticator?.start().catch((reason) => {
+        this.fail(toSessionError(reason, "DATA_CHANNEL_FAILED", "Could not initialize device authentication."));
+      });
+    }
     if (this.options.role === "sender") {
       const entries = this.entries;
       if (entries.length === 0 || !this.transfer) {
         this.fail(new SessionError("DATA_CHANNEL_FAILED", "The selected files or folders are no longer available."));
         return;
       }
-      void this.transfer.send(entries, undefined, this.options.compressionPreference).catch((reason) => {
+      void (async () => {
+        const authentication = await this.deviceAuthenticator!.whenReady();
+        if (["identityChanged", "verificationFailed"].includes(authentication.trustState)) {
+          throw new Error("Peer device authentication failed.");
+        }
+        await this.deviceAuthenticator!.waitForUserConfirmation();
+        await this.transfer!.send(entries, undefined, this.options.compressionPreference);
+      })().catch((reason) => {
         this.fail(toSessionError(reason, "ENCRYPTION_FAILED", "Could not send the encrypted file."));
       });
     }
   }
 
   private handleRtcState(rtcState: RtcState): void {
-    this.publish({ rtcState });
+    this.publish({
+      rtcState,
+      connectedAt: rtcState === "connected"
+        ? this.snapshot.connectedAt ?? Date.now()
+        : this.snapshot.connectedAt,
+    });
+    if (rtcState === "disconnected" && this.options.privacyMode) this.contentManager?.clearConversation();
     if (rtcState === "disconnected") this.transfer?.suspendForRecovery();
     if (rtcState === "connected") this.transfer?.resumeAfterRecovery();
   }
@@ -404,6 +547,17 @@ export class TransferSession {
         });
       }
     }
+    if (transfer.state === "completed" && !this.activityReported) {
+      this.activityReported = true;
+      this.publish({
+        activity: summarizeSessionActivity(
+          this.options.role,
+          transfer.files,
+          transfer.totalBytes,
+          this.snapshot.chatMessages.length,
+        ),
+      });
+    }
     if (transfer.state === "completed" && !this.completionNotified) {
       this.completionNotified = true;
       try {
@@ -428,10 +582,14 @@ export class TransferSession {
     this.transfer?.releaseCompletedState();
     this.transfer?.dispose();
     this.transfer = null;
+    this.deviceAuthenticator = null;
+    this.contentManager?.dispose();
+    this.contentManager = null;
     this.entries = [];
     this.key = null;
     this.options.onFileReceived = undefined;
     this.options.onDuplicateFile = undefined;
+    this.options.onTransferRequest = undefined;
     this.options.onEntryStart = undefined;
     this.options.onCompleted = undefined;
     this.options.onTerminal = undefined;
@@ -471,6 +629,9 @@ export class TransferSession {
     this.transferUnsubscribe = null;
     this.transfer?.dispose();
     this.transfer = null;
+    this.deviceAuthenticator = null;
+    this.contentManager?.dispose();
+    this.contentManager = null;
     if (error.code === "SESSION_EXPIRED") {
       this.peer.close();
       this.signaling.disconnect();
@@ -485,10 +646,11 @@ export class TransferSession {
   }
 
   private safeFields(): Record<string, string> {
+    const redact = this.options.privacyMode;
     return {
       role: this.options.role,
-      roomId: this.options.roomId,
-      peerId: this.options.peerId!,
+      roomId: redact ? "[redacted]" : this.options.roomId,
+      peerId: redact ? "[redacted]" : this.options.peerId!,
       signalingState: this.snapshot.signalingState,
       rtcState: this.snapshot.rtcState,
       transferState: this.snapshot.transferState,

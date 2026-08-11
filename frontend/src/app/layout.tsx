@@ -4,6 +4,7 @@ import { connection } from "next/server";
 
 import "./globals.css";
 import PwaRegistration from "../components/PwaRegistration";
+import SiteNavigation from "../components/SiteNavigation";
 
 export const metadata: Metadata = {
   title: "ZeroDrop | Private file sharing",
@@ -20,7 +21,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   await connection();
   return (
     <html lang="en">
-      <body>{children}<PwaRegistration /></body>
+      <body><SiteNavigation />{children}<PwaRegistration /></body>
     </html>
   );
 }

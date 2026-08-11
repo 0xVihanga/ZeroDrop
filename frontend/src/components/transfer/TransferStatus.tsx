@@ -40,6 +40,7 @@ export default function TransferStatus({
   onCancel,
   onPause,
   onResume,
+  onConfirmDeviceVerification,
   idleLabel,
 }: {
   snapshot: SessionSnapshot;
@@ -47,6 +48,7 @@ export default function TransferStatus({
   onCancel?: () => void;
   onPause?: () => void;
   onResume?: () => void;
+  onConfirmDeviceVerification?: (matches: boolean) => void;
   idleLabel?: string;
 }) {
   const active = ["waitingForPeer", "connecting", "preparing", "transferring", "paused", "reconnecting", "verifying"].includes(snapshot.transferState);
@@ -78,7 +80,14 @@ export default function TransferStatus({
         completed={completed}
       />
 
-      <DeviceVerificationCode roomId={snapshot.roomId} />
+      <DeviceVerificationCode
+        code={snapshot.identityVerificationCode}
+        trustState={snapshot.trustState}
+        peerIdentity={snapshot.peerIdentity}
+        confirmed={snapshot.identityVerificationConfirmed}
+        autoAccept={snapshot.trustedAutoAccept}
+        onConfirm={onConfirmDeviceVerification ?? (() => {})}
+      />
 
       {snapshot.connectionQuality && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
@@ -105,7 +114,9 @@ export default function TransferStatus({
             {snapshot.files.map((file, index) => (
               <li key={file.transferId ?? `${file.fileName}-${index}`} className={`rounded-xl px-3 py-2 text-xs ${snapshot.currentFileIndex === index ? "bg-indigo-50 ring-1 ring-inset ring-indigo-200" : "bg-slate-50"}`}>
                 <div className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate font-medium text-slate-700" title={file.relativePath}>{file.relativePath}</span>
+                  <span className="min-w-0 truncate font-medium text-slate-700" title={file.relativePath}>
+                    {file.contentKind === "text" ? "Shared text" : file.contentKind === "image" ? "Pasted image" : file.relativePath}
+                  </span>
                   <span className="shrink-0 text-slate-500">{file.state} · {file.entryKind === "directory" ? "folder" : formatFileSize(file.totalBytes)}</span>
                 </div>
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-slate-200" aria-label={`${file.fileName} progress`}>

@@ -12,9 +12,20 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:3000",
     trace: "retain-on-failure",
-    launchOptions: process.env.ZERODROP_BROWSER_EXECUTABLE
-      ? { executablePath: process.env.ZERODROP_BROWSER_EXECUTABLE }
-      : undefined,
+    launchOptions: {
+      ...(process.env.ZERODROP_BROWSER_EXECUTABLE
+        ? { executablePath: process.env.ZERODROP_BROWSER_EXECUTABLE }
+        : {}),
+      args: [
+        "--disable-features=WebRtcHideLocalIpsWithMdns",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--no-default-browser-check",
+        "--no-first-run",
+        "--no-proxy-server",
+      ],
+    },
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },

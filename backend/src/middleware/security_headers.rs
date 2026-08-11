@@ -20,5 +20,11 @@ pub async fn security_headers(request: Request<axum::body::Body>, next: Next) ->
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     );
+    // Browsers ignore HSTS received over plain HTTP, so this only takes
+    // effect when the signaling service is exposed through HTTPS.
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=63072000; includeSubDomains"),
+    );
     response
 }

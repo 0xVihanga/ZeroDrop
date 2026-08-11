@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SignalingClient } from "./SignalingClient";
+import { SignalingClient, validateSignalingUrl } from "./SignalingClient";
 
 class MockSocket {
   readyState = 0;
@@ -26,6 +26,19 @@ class MockSocket {
 afterEach(() => vi.useRealTimers());
 
 describe("SignalingClient ownership", () => {
+  it("rejects insecure signaling from an HTTPS page without trying a fallback", () => {
+    expect(() => validateSignalingUrl("ws://signal.example/ws", "https:"))
+      .toThrow(/mixed content/i);
+    expect(validateSignalingUrl("wss://signal.example/ws", "https:").protocol).toBe("wss:");
+  });
+
+  it("rejects non-WebSocket URLs and embedded credentials", () => {
+    expect(() => validateSignalingUrl("https://signal.example/ws", "https:"))
+      .toThrow(/ws:\/\/ or wss:\/\//i);
+    expect(() => validateSignalingUrl("wss://user:secret@signal.example/ws", "https:"))
+      .toThrow(/credentials/i);
+  });
+
   it("deduplicates active connection and join attempts", async () => {
     const sockets: MockSocket[] = [];
     const client = new SignalingClient({ webSocketFactory: () => {

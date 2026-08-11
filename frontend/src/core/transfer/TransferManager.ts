@@ -22,6 +22,19 @@ import type { TransferChannels } from "./dataChannels";
 import type { ConnectionQualitySnapshot } from "../webrtc/connectionQuality";
 import { chooseAdaptiveChunkSize } from "./adaptiveChunks";
 import { TransferComputeEngine, type TransferHasher } from "./computeEngine";
+import type { ShareContentKind } from "../share/contentTypes";
+import {
+  DeviceMessageReplayGuard,
+  isDeviceControlWireMessage,
+  parseDeviceEnvelope,
+  type DeviceControlEnvelope,
+} from "../device/deviceProtocol";
+import {
+  createContentEnvelope,
+  isContentEnvelopeWireMessage,
+  parseContentEnvelope,
+  type SessionContentEnvelope,
+} from "../session/contentProtocol";
 
 export interface ReceivedFile {
   blob: Blob;
@@ -31,6 +44,7 @@ export interface ReceivedFile {
   relativePath: string;
   integrityDigest: string;
   totalSize: number;
+  contentKind: ShareContentKind;
 }
 
 export interface ReceivedEntrySink {
@@ -45,6 +59,12 @@ export interface DuplicateFileCandidate {
   relativePath: string;
   totalSize: number;
   integrityDigest: string;
+  contentKind: ShareContentKind;
+}
+
+export interface TransferRequestCandidate extends DuplicateFileCandidate {
+  fileCount: number;
+  batchTotalSize: number;
 }
 
 export interface TransferSnapshot {
@@ -73,6 +93,7 @@ export interface TransferFileSnapshot {
   fileName: string;
   relativePath: string;
   totalBytes: number;
+  contentKind: ShareContentKind;
   transferredBytes: number;
   state: TransferFileState;
 }
@@ -97,6 +118,10 @@ export interface TransferManagerEvents {
   onFileReceived?: (file: ReceivedFile) => unknown | Promise<unknown>;
   onEntryStart?: (file: DuplicateFileCandidate & { entryKind: "file" | "directory" }) => ReceivedEntrySink | null | Promise<ReceivedEntrySink | null>;
   onDuplicateFile?: (file: DuplicateFileCandidate) => boolean | Promise<boolean>;
+  onTransferRequest?: (request: TransferRequestCandidate) => boolean | Promise<boolean>;
+  sessionId?: string;
+  onDeviceControl?: (message: DeviceControlEnvelope) => unknown | Promise<unknown>;
+  onSessionContent?: (message: SessionContentEnvelope) => unknown | Promise<unknown>;
   onError: (error: SessionError) => void;
   acknowledgementTimeoutMs?: number;
   maxChunkRetries?: number;
@@ -192,7 +217,8 @@ export class TransferManager {
   private receivedSink: ReceivedEntrySink | null = null;
   private readonly pendingReceivedChunks = new Map<number, ArrayBuffer>();
   private expectedSequence = 0;
-  private processing = Promise.resolve();
+  private controlProcessing = Promise.resolve();
+  private binaryProcessing = Promise.resolve();
   private completedBatchBytes = 0;
   private currentFileBytes = 0;
   private batchFileCount = 0;
@@ -213,7 +239,7 @@ export class TransferManager {
   } | null = null;
   private entryDispositionWaiter: {
     transferId: string;
-    resolve: (action: "transfer" | "skip") => void;
+    resolve: (action: "transfer" | "skip" | "reject") => void;
     reject: (reason: unknown) => void;
     timeout: ReturnType<typeof setTimeout> | null;
   } | null = null;
@@ -235,6 +261,7 @@ export class TransferManager {
   }>();
   private networkQuality: ConnectionQualitySnapshot | null = null;
   private maxMessageSize = Number.MAX_SAFE_INTEGER;
+  private readonly deviceReplayGuard = new DeviceMessageReplayGuard();
 
   constructor(
     channel: RTCDataChannel | TransferChannels,
@@ -350,6 +377,7 @@ export class TransferManager {
         fileName: entry.kind === "file" ? entry.file.name : basename(entry.relativePath),
         relativePath: entry.relativePath,
         totalBytes: entry.kind === "file" ? entry.file.size : 0,
+        contentKind: entry.kind === "file" ? entry.contentKind ?? "file" : "file",
         transferredBytes: 0,
         state: "waiting",
       })),
@@ -456,6 +484,7 @@ export class TransferManager {
       folderTransfer,
       fileName: file?.name ?? basename(entry.relativePath),
       mimeType: file?.type || (entry.kind === "directory" ? "application/x-zerodrop-directory" : "application/octet-stream"),
+      contentKind: entry.kind === "file" ? entry.contentKind ?? "file" : "file",
       totalSize,
       chunkSize,
       totalChunks,
@@ -471,6 +500,9 @@ export class TransferManager {
     const disposition = this.waitForEntryDisposition(transferId);
     this.sendControl(metadata);
     const action = await disposition;
+    if (action === "reject") {
+      throw new SessionError("TRANSFER_CANCELLED", "The receiver rejected this transfer.", false);
+    }
     if (action === "skip") {
       this.publishState("transferring");
       this.publishState("verifying");
@@ -605,6 +637,22 @@ export class TransferManager {
     });
   }
 
+  sendDeviceControl(message: DeviceControlEnvelope): void {
+    if (!this.events.sessionId || message.sessionId !== this.events.sessionId) {
+      throw new Error("Device-control message is not bound to this transfer session.");
+    }
+    this.ensureOpen(this.channels.control);
+    this.channels.control.send(JSON.stringify(message));
+  }
+
+  sendSessionContent(message: SessionContentEnvelope): void {
+    if (!this.events.sessionId || message.sessionId !== this.events.sessionId) {
+      throw new Error("Session-content message is not bound to this transfer session.");
+    }
+    this.ensureOpen(this.channels.control);
+    this.channels.control.send(JSON.stringify(message));
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -631,23 +679,52 @@ export class TransferManager {
 
   private readonly handleMessage = (event: MessageEvent<string | ArrayBuffer | Blob>): void => {
     if (this.disposed) return;
-    this.processing = this.processing
-      .then(async () => {
-        if (typeof event.data === "string") {
-          if (event.data.length > MAX_CONTROL_MESSAGE_BYTES) {
+    if (typeof event.data === "string") {
+      const wire = event.data;
+      this.controlProcessing = this.controlProcessing
+        .then(async () => {
+          if (wire.length > MAX_CONTROL_MESSAGE_BYTES) {
             throw new Error("Transfer control message is too large.");
           }
-          await this.handleControl(parseControlMessage(event.data));
-          return;
-        }
-        const frame = event.data instanceof Blob ? await event.data.arrayBuffer() : event.data;
+          if (isDeviceControlWireMessage(wire)) {
+            if (!this.events.sessionId || !this.events.onDeviceControl) {
+              throw new Error("Unexpected device-control message.");
+            }
+            await this.events.onDeviceControl(parseDeviceEnvelope(wire, this.events.sessionId, {
+              replayGuard: this.deviceReplayGuard,
+            }));
+            return;
+          }
+          if (isContentEnvelopeWireMessage(wire)) {
+            if (!this.events.sessionId) throw new Error("Unexpected session-content message.");
+            const envelope = parseContentEnvelope(wire, this.events.sessionId);
+            if (isEmbeddedTransferControl(envelope)) {
+              await this.handleControl(parseControlMessage(JSON.stringify(envelope.payload)));
+              return;
+            }
+            if (!this.events.onSessionContent) throw new Error("Unexpected session-content message.");
+            await this.events.onSessionContent(envelope);
+            return;
+          }
+          await this.handleControl(parseControlMessage(wire));
+        })
+        .catch((reason) => this.failIncoming(reason));
+      return;
+    }
+    const data = event.data;
+    this.binaryProcessing = this.binaryProcessing
+      .then(() => this.controlProcessing)
+      .then(async () => {
+        const frame = data instanceof Blob ? await data.arrayBuffer() : data;
         await this.handleBinary(frame);
       })
-      .catch((reason) => {
-        const code = this.snapshot.state === "verifying" ? "INTEGRITY_FAILED" : "DECRYPTION_FAILED";
-        this.fail(toSessionError(reason, code, "Could not receive the encrypted file."));
-      });
+      .catch((reason) => this.failIncoming(reason));
   };
+
+  private failIncoming(reason: unknown): void {
+    const code = this.snapshot.state === "verifying" ? "INTEGRITY_FAILED" : "DECRYPTION_FAILED";
+    this.fail(toSessionError(reason, code, "Could not receive authenticated peer content."));
+  }
 
   private async handleControl(message: TransferControlMessage): Promise<void> {
     if (message.type === "error") {
@@ -789,12 +866,36 @@ export class TransferManager {
             fileName: message.fileName,
             relativePath: message.relativePath,
             totalBytes: message.totalSize,
+            contentKind: message.contentKind,
             transferredBytes: 0,
             state: "transferring",
           },
         ],
       });
       this.publishState("transferring");
+      void this.prepareIncomingEntry(message).catch((reason) => this.failIncoming(reason));
+      return;
+    }
+    await this.completeReceive(message);
+  }
+
+  private async prepareIncomingEntry(message: TransferMetadata): Promise<void> {
+      if (message.fileIndex === 0 && this.events.onTransferRequest) {
+        const accepted = await this.events.onTransferRequest({
+          transferId: message.transferId,
+          fileName: message.fileName,
+          relativePath: message.relativePath,
+          totalSize: message.totalSize,
+          integrityDigest: message.integrityDigest,
+          contentKind: message.contentKind,
+          fileCount: message.fileCount,
+          batchTotalSize: message.batchTotalSize,
+        });
+        if (!accepted) {
+          this.sendControl({ type: "entryDisposition", transferId: message.transferId, action: "reject" });
+          throw new SessionError("TRANSFER_CANCELLED", "You rejected the incoming transfer.", false);
+        }
+      }
       let skip = false;
       if (message.entryKind === "file" && this.events.onDuplicateFile) {
         try {
@@ -804,6 +905,7 @@ export class TransferManager {
             relativePath: message.relativePath,
             totalSize: message.totalSize,
             integrityDigest: message.integrityDigest,
+            contentKind: message.contentKind,
           });
         } catch (reason) {
           developmentLog("transfer.dedup.decision_failed", {
@@ -822,6 +924,7 @@ export class TransferManager {
             relativePath: message.relativePath,
             totalSize: message.totalSize,
             integrityDigest: message.integrityDigest,
+            contentKind: message.contentKind,
           }) ?? null;
         } catch {
           const error = new SessionError("DATA_CHANNEL_FAILED", "The receiver could not open the selected destination.", false);
@@ -835,9 +938,6 @@ export class TransferManager {
         action: skip ? "skip" : "transfer",
       });
       if (skip) this.completeSkippedReceive(message);
-      return;
-    }
-    await this.completeReceive(message);
   }
 
   private async handleBinary(frame: ArrayBuffer): Promise<void> {
@@ -950,11 +1050,12 @@ export class TransferManager {
         relativePath: metadata.relativePath,
         integrityDigest: metadata.integrityDigest,
         totalSize: metadata.totalSize,
+        contentKind: metadata.contentKind,
       });
     } catch {
       await this.receivedSink?.abort();
       this.receivedSink = null;
-      const error = new SessionError("DATA_CHANNEL_FAILED", "The receiver could not save the reconstructed folder entry.", false);
+      const error = new SessionError("DATA_CHANNEL_FAILED", "The receiver could not process the verified content.", false);
       this.sendControl({ type: "error", transferId: metadata.transferId, code: error.code, message: error.message });
       throw error;
     }
@@ -1092,9 +1193,9 @@ export class TransferManager {
     waiter.reject(reason);
   }
 
-  private waitForEntryDisposition(transferId: string): Promise<"transfer" | "skip"> {
+  private waitForEntryDisposition(transferId: string): Promise<"transfer" | "skip" | "reject"> {
     this.rejectEntryDisposition(new Error("Entry disposition waiter was replaced."));
-    return new Promise<"transfer" | "skip">((resolve, reject) => {
+    return new Promise<"transfer" | "skip" | "reject">((resolve, reject) => {
       const waiter = { transferId, resolve, reject, timeout: null };
       this.entryDispositionWaiter = waiter;
       this.armEntryDispositionTimeout(waiter);
@@ -1312,7 +1413,10 @@ export class TransferManager {
       ? this.channels.metadata
       : this.channels.control;
     this.ensureOpen(channel);
-    channel.send(JSON.stringify(message));
+    const wire = this.events.sessionId
+      ? createContentEnvelope(this.events.sessionId, contentTypeForTransferControl(message), message)
+      : message;
+    channel.send(JSON.stringify(wire));
   }
 
   private nextChunkIv(): Uint8Array {
@@ -1445,6 +1549,25 @@ function isTransferSourceEntry(value: File | TransferSourceEntry): value is Tran
 
 function basename(relativePath: string): string {
   return relativePath.split("/").at(-1) ?? relativePath;
+}
+
+function contentTypeForTransferControl(message: TransferControlMessage): import("../session/contentProtocol").ContentMessageType {
+  if (message.type === "metadata") return "fileMetadata";
+  if (message.type === "acknowledgement") return "acknowledgement";
+  if (message.type === "cancel") return "cancel";
+  if (message.type === "error") return "error";
+  if (message.type === "entryDisposition") {
+    return message.action === "reject" ? "transferReject" : message.action === "transfer" ? "transferAccept" : "control";
+  }
+  return "control";
+}
+
+function isEmbeddedTransferControl(envelope: SessionContentEnvelope): boolean {
+  if (typeof envelope.payload !== "object" || envelope.payload === null || Array.isArray(envelope.payload)) return false;
+  const type = (envelope.payload as Record<string, unknown>).type;
+  if (typeof type !== "string") return false;
+  const expected = contentTypeForTransferControl(envelope.payload as TransferControlMessage);
+  return expected === envelope.type;
 }
 
 function createResumeEntry(metadata: TransferMetadata): {

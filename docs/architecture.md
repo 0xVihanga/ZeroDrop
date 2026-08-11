@@ -6,12 +6,12 @@ React renders immutable session snapshots and calls `start`, `cancel`, or `resta
 
 - `SignalingClient` owns one generation-guarded WebSocket, validates every inbound payload, suppresses stale callbacks, deduplicates joins, and performs at most three exponential-backoff reconnects.
 - `PeerConnectionClient` owns one peer connection. The explicit sender creates four ordered, labeled DataChannels and one initial offer. The receiver installs `datachannel` handling before negotiation, accepts each required label exactly once, and creates answers. ICE received before a remote description is queued and deduplicated.
-- `TransferManager` owns protocol v2, a sequential file/folder-entry queue, encryption/decryption, authenticated relative-path metadata, chunk order, bounded acknowledgement windows/retry, current/smoothed throughput, configurable backpressure, pause/resume/cancellation/recovery suspension, final SHA-256 verification, and receiver `verified` results.
+- `TransferManager` owns protocol v2, a sequential content-entry queue, encryption/decryption, validated relative-path and presentation metadata, chunk order, bounded acknowledgement windows/retry, current/smoothed throughput, configurable backpressure, pause/resume/cancellation/recovery suspension, final SHA-256 verification, and receiver `verified` results.
 - `TransferSession` coordinates those services. `useTransferSession` subscribes with `useState`/`useEffect`; its deferred unmount disposal makes React StrictMode effect replay idempotent without hiding real socket failures.
 
 ## Lifecycle
 
-1. Sender selects a file. The browser creates a room UUID and an extractable AES-256-GCM key.
+1. Sender selects files, enters bounded text, or explicitly pastes/reads a supported clipboard image. The browser creates a room UUID and an extractable AES-256-GCM key.
 2. The complete share URL contains the room ID in the path and Base64URL key bytes in the fragment. Fragments are not sent in HTTP or WebSocket requests.
 3. Each page creates a distinct in-memory peer UUID once for that transfer session.
 4. Both peers join the same normalized room. The Rust registry accepts two peers and emits `peerConnected` to both.
@@ -22,7 +22,17 @@ React renders immutable session snapshots and calls `start`, `cancel`, or `resta
 9. Each original file chunk is optionally compressed independently, then its binary frame carries magic/version, a 16-byte transfer UUID, a sequence number, compressed length, a unique 96-bit IV, and AES-GCM ciphertext/tag. Independent chunks preserve bounded memory and retry/resume granularity. Gzip uses native Compression Streams; Brotli is lazy-loaded from a browser WebAssembly module. Known compressed image/audio/video/archive formats always use `none`. The receiver caps decompressed output at the exact declared original chunk length before hashing or writing it. The sender combines a per-session random 64-bit prefix with a monotonic 32-bit chunk counter, preventing nonce reuse within the session. The header is authenticated as AES-GCM additional data.
 10. DataChannel `bufferedAmount` limits gate every send. The sender retains at most one 16-chunk encrypted window, waits for a cumulative/selective acknowledgement, and retransmits only sequences absent from the receiver bitmap up to the configured retry bound.
 11. The receiver rejects mismatched IDs, reordered entry indexes, excess lengths, unsafe filenames/relative paths/MIME types, over-limit batches, decryption failures, and inconsistent completion counts. Duplicate frames are authenticated, acknowledged, and ignored. A bounded 16-entry out-of-order map retains valid chunks beyond a gap, reports received/missing sequence lists, and flushes them into hashing/disk only when contiguous order is restored.
-12. The receiver incrementally updates SHA-256 as each authenticated chunk arrives. Small automatic downloads retain a bounded-by-policy Blob fallback. Folder and large-file links require an explicit Edge/Chrome destination-folder grant before signaling starts; their chunks are written through the File System Access writable stream before cumulative ACK advancement, so DataChannel windows also bound pending disk writes. The receiver closes the destination stream only after the digest matches and then sends `verified`.
+12. The receiver incrementally updates SHA-256 as each authenticated chunk arrives. Small automatic downloads retain a bounded-by-policy Blob fallback. Validated `text` and `image` content kinds are rendered or previewed only after the digest matches; ordinary files keep the existing download behavior. Folder and large-file links require an explicit Edge/Chrome destination-folder grant before signaling starts; their chunks are written through the File System Access writable stream before cumulative ACK advancement, so DataChannel windows also bound pending disk writes. The receiver closes the destination stream only after the digest matches and then sends `verified`.
+
+## Phase A content presentation
+
+Protocol v2 metadata includes an optional `contentKind` discriminator. Missing values default to `file` for backward compatibility. `text` is restricted to plain text, 20,000 Unicode code points, and 64 KiB UTF-8; `image` is restricted to PNG, JPEG, WebP, or GIF and 25 MiB. The discriminator changes only receiver presentation. Payload bytes still use the existing encrypted chunk frames and never cross the signaling backend.
+
+## Phase B identity and trust plane
+
+Phase B adds a client-only identity plane on the existing WebRTC control DataChannel. `DeviceIdentityStore` persists a non-exportable ECDSA P-256 key in IndexedDB, `TrustedDeviceStore` persists remote public records, and versioned device-control envelopes perform pairing and fresh session authentication. The transfer engine still owns content framing; it delegates validated device-control envelopes and waits for authentication plus receiver disposition before sending content. The signaling backend remains unaware of device keys and trust decisions.
+
+Clipboard reads occur only after the user chooses **Send clipboard**. Screenshot capture occurs only in response to an explicit paste event. Preview URLs use local `blob:` resources and are revoked when cleared. Received text is rendered as plain React content without HTML interpretation.
 
 ## Folder-transfer extension
 
@@ -120,3 +130,7 @@ The backend exposes `/health` for liveness and `/metrics` in Prometheus text for
 - Keep proxy body/frame/time limits aligned with `WS_MAX_MESSAGE_BYTES`, preserve WebSocket ping/pong, and set an idle timeout longer than the backend heartbeat interval.
 - A multi-instance backend needs shared presence/routing or sticky sessions. The current registry is deliberately process-local.
 - `proxy.ts` generates a fresh per-request CSP nonce. This intentionally opts pages into dynamic rendering so Next.js can nonce its framework scripts.
+
+## Coordinated session feature layer
+
+`TransferSession` remains the only session coordinator. `SessionContentManager` shares its AES key and control DataChannel, providing encrypted temporary chat and acknowledgements without another connection or state machine. Transfer control is carried in the versioned common content envelope, while authenticated binary chunk framing remains optimized on the bulk/retry channels. Privacy, dashboard, notifications, approval, and activity are projections or policies over the same session snapshot.

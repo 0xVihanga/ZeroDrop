@@ -14,6 +14,10 @@ export interface UseTransferSessionResult extends SessionSnapshot {
   cancel: () => void;
   pause: () => void;
   resume: () => void;
+  confirmDeviceVerification: (matches: boolean) => Promise<void>;
+  sendChat: (text: string) => Promise<void>;
+  clearConversation: () => void;
+  markChatRead: () => void;
   restart: () => void;
 }
 
@@ -44,7 +48,25 @@ export function useTransferSession(options: TransferSessionOptions): UseTransfer
   const cancel = useCallback(() => session.cancel(), [session]);
   const pause = useCallback(() => session.pause(), [session]);
   const resume = useCallback(() => session.resume(), [session]);
+  const confirmDeviceVerification = useCallback(
+    (matches: boolean) => session.confirmDeviceVerification(matches),
+    [session],
+  );
+  const sendChat = useCallback((text: string) => session.sendChat(text), [session]);
+  const clearConversation = useCallback(() => session.clearConversation(), [session]);
+  const markChatRead = useCallback(() => session.markChatRead(), [session]);
   const restart = useCallback(() => window.location.reload(), []);
 
-  return { ...snapshot, start, cancel, pause, resume, restart };
+  return {
+    ...snapshot,
+    start,
+    cancel,
+    pause,
+    resume,
+    confirmDeviceVerification,
+    sendChat,
+    clearConversation,
+    markChatRead,
+    restart,
+  };
 }

@@ -23,7 +23,7 @@ jobs:
         working-directory: frontend
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --locked
+      - run: cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --locked && cargo check --locked
         working-directory: backend
 
   publish-images:
@@ -68,4 +68,3 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-

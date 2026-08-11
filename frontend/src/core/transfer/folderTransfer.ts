@@ -1,9 +1,12 @@
+import type { ShareContentKind } from "../share/contentTypes";
+
 export type TransferSourceEntry = TransferSourceFile | TransferSourceDirectory;
 
 export interface TransferSourceFile {
   kind: "file";
   relativePath: string;
   file: File;
+  contentKind?: ShareContentKind;
 }
 
 export interface TransferSourceDirectory {

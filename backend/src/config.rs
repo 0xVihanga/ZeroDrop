@@ -3,6 +3,7 @@ use std::{env, time::Duration};
 use axum::http::{header, HeaderName, HeaderValue, Method, Uri};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+#[cfg(not(feature = "shuttle"))]
 pub const DEFAULT_PORT: u16 = 8080;
 pub const DEFAULT_ALLOWED_ORIGINS: &str = "http://localhost:3000,http://127.0.0.1:3000";
 pub const DEFAULT_IDLE_TIMEOUT_SECONDS: u64 = 45;
@@ -11,6 +12,7 @@ pub const DEFAULT_MAX_MESSAGES_PER_SECOND: u32 = 120;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    #[cfg(not(feature = "shuttle"))]
     pub port: u16,
     pub allowed_origins: Vec<HeaderValue>,
     pub idle_timeout: Duration,
@@ -19,7 +21,13 @@ pub struct Config {
 }
 
 impl Config {
+    #[cfg(not(feature = "shuttle"))]
     pub fn from_env() -> Result<Self, String> {
+        Self::from_env_with_allowed_origins(None)
+    }
+
+    pub fn from_env_with_allowed_origins(allowed_origins: Option<&str>) -> Result<Self, String> {
+        #[cfg(not(feature = "shuttle"))]
         let port = parse_env("PORT", DEFAULT_PORT, |value| value != 0)?;
         let idle_timeout_seconds = parse_env(
             "WS_IDLE_TIMEOUT_SECONDS",
@@ -35,8 +43,9 @@ impl Config {
             DEFAULT_MAX_MESSAGES_PER_SECOND,
             |value| (1..=10_000).contains(&value),
         )?;
-        let origins =
-            env::var("ALLOWED_ORIGINS").unwrap_or_else(|_| DEFAULT_ALLOWED_ORIGINS.to_owned());
+        let origins = allowed_origins.map(str::to_owned).unwrap_or_else(|| {
+            env::var("ALLOWED_ORIGINS").unwrap_or_else(|_| DEFAULT_ALLOWED_ORIGINS.to_owned())
+        });
         let allowed_origins = origins
             .split(',')
             .map(str::trim)
@@ -48,6 +57,7 @@ impl Config {
         }
 
         Ok(Self {
+            #[cfg(not(feature = "shuttle"))]
             port,
             allowed_origins,
             idle_timeout: Duration::from_secs(idle_timeout_seconds),
@@ -111,6 +121,7 @@ mod tests {
     #[test]
     fn default_origins_are_specific() {
         let config = Config {
+            #[cfg(not(feature = "shuttle"))]
             port: DEFAULT_PORT,
             allowed_origins: DEFAULT_ALLOWED_ORIGINS
                 .split(',')

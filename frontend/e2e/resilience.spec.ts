@@ -1,6 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const VALID_KEY = "A".repeat(43);
+
+async function confirmAndAccept(sender: Page, receiver: Page): Promise<void> {
+  await expect(sender.getByLabel("Device verification code")).toHaveText(/\d{3}-\d{3}/);
+  await sender.getByRole("button", { name: "Matches" }).click();
+  await receiver.getByRole("button", { name: "Matches" }).click();
+  await receiver.getByRole("button", { name: "Accept" }).click();
+}
 
 test("shows clear invalid room and key errors", async ({ page }) => {
   await page.goto(`/download/bad.room#${VALID_KEY}`);
@@ -28,18 +35,20 @@ test("refreshes safely while waiting and rejects a third peer", async ({ browser
   await expect(receiver.getByText("Waiting for sender")).toBeVisible();
   await receiver.reload();
   await expect(receiver.getByText("Waiting for sender")).toBeVisible();
-
-  const downloadPromise = receiver.waitForEvent("download");
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
-  await downloadPromise;
-  await expect(sender.getByText("Completed")).toBeVisible();
+  await expect(sender.getByLabel("Device verification code")).toHaveText(/\d{3}-\d{3}/);
 
   await third.goto(shareUrl);
   await expect(third.getByText("ROOM_FULL")).toBeVisible();
+  await thirdContext.close();
+
+  const downloadPromise = receiver.waitForEvent("download");
+  await confirmAndAccept(sender, receiver);
+  await downloadPromise;
+  await expect(sender.getByText("Completed")).toBeVisible();
 
   await senderContext.close();
   await receiverContext.close();
-  await thirdContext.close();
 });
 
 test("reports a sender disconnect before transfer", async ({ browser }) => {
@@ -57,7 +66,7 @@ test("reports a sender disconnect before transfer", async ({ browser }) => {
   const shareUrl = (await sender.getByLabel("Private share link", { exact: true }).textContent())!;
   await receiver.goto(shareUrl);
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
-  await expect(sender.getByText(/Sending|Preparing and encrypting/)).toBeVisible();
+  await expect(sender.getByLabel("Device verification code")).toHaveText(/\d{3}-\d{3}/);
   await senderContext.close();
   await expect(receiver.getByText(/Sender disconnected|Failed/)).toBeVisible();
   await receiverContext.close();
@@ -79,6 +88,7 @@ test("reports a receiver disconnect before transfer", async ({ browser }) => {
   await receiver.goto(shareUrl);
   await expect(receiver.getByText("Waiting for sender")).toBeVisible();
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
+  await expect(sender.getByLabel("Device verification code")).toHaveText(/\d{3}-\d{3}/);
   await receiverContext.close();
   await expect(sender.getByText(/Receiver disconnected|Failed/)).toBeVisible();
   await senderContext.close();
@@ -99,6 +109,7 @@ test("cancels an active transfer cleanly on both peers", async ({ browser }) => 
   const shareUrl = (await sender.getByLabel("Private share link", { exact: true }).textContent())!;
   await receiver.goto(shareUrl);
   await sender.getByRole("button", { name: "Encrypt & Share" }).click();
+  await confirmAndAccept(sender, receiver);
   await expect(sender.getByText("Sending")).toBeVisible();
   await sender.getByRole("button", { name: "Cancel transfer" }).click();
 

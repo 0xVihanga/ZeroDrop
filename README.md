@@ -1,5 +1,11 @@
 # ZeroDrop
 
+Phase A also supports bounded secure text and explicitly pasted/read clipboard images through the existing encrypted peer-to-peer transfer engine.
+
+Phase B adds optional local device identity and trusted pairing. Edge and Chrome store a non-exportable P-256 private signing key in IndexedDB; the backend never receives it. Pairing uses signed challenges plus explicit matching-code confirmation, and trusted sessions perform a fresh signature check before any auto-accept preference can apply.
+
+The coordinated feature layer adds one validated session-content envelope, temporary encrypted chat, privacy-aware approval, one-time secrets, Privacy Mode, a live session dashboard, Quick Share actions, optional notifications, a Ctrl+K command palette, and a browser-safe discovery abstraction without changing the peer-to-peer backend model.
+
 ZeroDrop transfers encrypted files and folders directly between two browsers. A Rust WebSocket service forwards only WebRTC signaling messages; file metadata and encrypted binary chunks travel through four role-separated WebRTC DataChannels on one peer connection. Protocol v2 supports a bounded multi-file/folder queue, nested and empty directories, optional hidden entries, pause/resume/cancel, verified-chunk resume across temporary ICE reconnects, receiver-approved verified-file deduplication, optional per-chunk gzip/Brotli compression, adaptive 64 KiB–1 MiB chunks, bounded chunk retry, streaming SHA-256 verification, a bounded compute-worker pool, optional PIN/expiry/one-time controls, device verification codes, connection-quality reporting, opt-in local history, client-side QR pairing, a PWA shell, privacy-safe network diagnostics, and aggregate Prometheus metrics.
 
 ## Local run
@@ -19,15 +25,13 @@ Terminal 2:
 ```powershell
 cd frontend
 Copy-Item .env.example .env.local
-npm.cmd install
-npm.cmd run dev -- --hostname 127.0.0.1
+npm install
+npm run dev -- --hostname 127.0.0.1
 ```
 
-Open `http://127.0.0.1:3000`. Select a file, copy the complete link including its `#` fragment, open the link in a private/incognito window, then click **Encrypt & Share** in the sender window.
+Open `http://127.0.0.1:3000`. Choose Files or Text, or explicitly use **Send clipboard**/paste a screenshot. Copy the complete link including its `#` fragment and open it in a private/incognito window. Pasted images and shared text use the same encrypted, integrity-verified transfer engine as files.
 
 Folder transfer uses the File System Access API in the Phase 2 reference browsers, Microsoft Edge and Google Chrome. The receiver explicitly chooses a destination before the peer session starts; ordinary file transfers retain automatic browser downloads.
-
-On shells where PowerShell execution policy does not block npm scripts, `npm` can be used instead of `npm.cmd`.
 
 ## Validation
 
@@ -39,12 +43,12 @@ cargo test
 cargo check
 
 cd ../frontend
-npm.cmd run lint
-npm.cmd run typecheck
-npm.cmd test
-npm.cmd run build
-npx.cmd playwright install chromium
-npm.cmd run test:e2e
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npx playwright install chromium
+npm run test:e2e
 ```
 
 The Playwright test launches the Rust and Next.js development servers, creates separate sender and receiver browser contexts, transfers a deterministic text file, and compares the downloaded bytes with the original bytes.
@@ -63,6 +67,9 @@ See [`.env.example`](.env.example), [`frontend/.env.example`](frontend/.env.exam
 - [Baseline](docs/baseline.md)
 - [Testing](docs/testing.md)
 - [Production deployment](docs/production.md)
+- [Phase A secure text and clipboard sharing](docs/phase-a-sharing.md)
+- [Phase B local identity and trusted-device pairing](docs/phase-b-device-trust.md)
+- [Coordinated session and product feature layer](docs/feature-layer.md)
 - [Threat model](docs/threat-model.md)
 
 ## Known limitations
