@@ -114,7 +114,7 @@ dependencies = [
  "axum",
  "dashmap",
  "futures",
- "rand 0.8.7",
+ "rand 0.10.2",
  "serde",
  "serde_json",
  "shuttle-axum",
