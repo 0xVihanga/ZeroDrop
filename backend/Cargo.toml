@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "backend"
 version = "0.1.0"
 edition = "2021"
@@ -17,7 +17,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 dashmap = "5.4"
 futures = "0.3"
-rand = "0.8"
+rand = "0.10"
 shuttle-axum = { version = "0.57.0", default-features = false, features = ["axum-0-7"], optional = true }
 shuttle-runtime = { version = "0.57.0", default-features = false, optional = true }
 
